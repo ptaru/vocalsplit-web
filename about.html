@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How VocalSplit works</title>
+<meta name="description" content="A neural network that separates the vocals from a song, in a browser tab, with WebGPU.">
+<base target="_blank">
+<style>
+  :root { color-scheme: light dark; --dim: light-dark(#666, #a0a0a0); --rule: light-dark(#ddd, #333);
+    --box: light-dark(#f2f2f2, #222); }
+  body { max-width: 38rem; margin: 0 auto; padding: 48px 24px 96px; font: 1.06rem/1.6 -apple-system, system-ui, sans-serif;
+    color: light-dark(#1c1c1e, #e8e8e8); background: light-dark(#fff, #141414); -webkit-text-size-adjust: 100%; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 .6em; text-wrap: balance; }
+  h2 { font-size: 1.25rem; line-height: 1.3; margin: 2.2em 0 .5em; }
+  p, ol, ul { margin: 0 0 1em; }
+  a { color: inherit; text-underline-offset: 3px; }
+  ul { padding-left: 1.3em; }
+  ul li { margin-bottom: .5em; }
+  .steps { list-style: none; padding: 0; counter-reset: step; }
+  .steps li { counter-increment: step; position: relative; padding: 0 0 1em 2.6em; }
+  .steps li::before { content: counter(step); position: absolute; left: 0; top: .1em; width: 1.7em; height: 1.7em;
+    display: grid; place-items: center; border-radius: 50%; background: var(--box); font-size: .85em; font-weight: 600; }
+  .steps li:not(:last-child)::after { content: ''; position: absolute; left: .7em; top: 1.9em; bottom: .1em; width: 1px;
+    background: var(--rule); }
+  .scroll { overflow-x: auto; margin: 0 0 1em; }
+  table { width: 100%; border-collapse: collapse; font-size: .92rem; font-variant-numeric: tabular-nums; }
+  th, td { padding: .5em .8em .5em 0; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+  th { font-weight: 600; }
+  th:not(:first-child), td:not(:first-child) { text-align: right; white-space: nowrap; padding-right: 0; padding-left: .8em; }
+  th:not(:first-child) { white-space: normal; }
+  details { margin: 0 0 1em; padding: .7em 1em; border-radius: 12px; background: var(--box); }
+  summary { font-weight: 600; cursor: pointer; }
+  details p { margin: .6em 0 0; }
+  small { display: block; margin: -.2em 0 1.4em; color: var(--dim); font-size: .85rem; line-height: 1.5; }
+</style>
+
+<h1>What is VocalSplit?</h1>
+
+<p>VocalSplit separates vocals from a song using a small neural network entirely within your browser. There's no server,
+and the audio never leaves your device. 7.7 MB of weights are downloaded on your first visit, then cached.</p>
+<p>My iPhone 17 Pro Max manages to run VocalSplit at about 34× real time (so a 3½ minute song is fully separated in about
+6 seconds).</p>
+
+<h2>What happens to my song?</h2>
+<ol class="steps">
+  <li>Your song is decoded to 44.1 kHz stereo samples.</li>
+  <li>The samples are cut into 4 second chunks. The network guesses worst at the edges, so each chunk is overlapped with
+    adjacent ones by about 18% (0.72 seconds).</li>
+  <li>Your CPU converts each chunk into a spectrogram, using a 4096-point Fourier transform with a hop size of 1024
+    samples.</li>
+  <li>Running on your GPU, the neural network guesses which parts of the spectrogram are vocals and outputs a complex
+    mask.</li>
+  <li>The mask is multiplied with the spectrogram, an inverse transform converts the result back into sound, and the
+    overlapping chunks are crossfaded to hide the joins.</li>
+  <li>The instrumental is calculated by simply subtracting the vocals from the original track.</li>
+</ol>
+<p>The original song just keeps playing while the separated vocals are played phase-inverted over it. The vocals slider
+lets you adjust the gain, so at the bottom of the slider the separated vocals are subtracted entirely. This is also why
+the slider works before the whole song is processed: we only need the bit of the song that you're currently listening
+to.</p>
+<p>Subtraction means that a single network gives you two stems that always add up to exactly the original song.</p>
+
+<details>
+  <summary>Inside the network</summary>
+  <p>The network is a mix of two existing designs, SCNet and RoFormer. The SCNet half uses convolutions to split the
+  spectrogram into five frequency bands and shrink them, squeezing the high ones the hardest since there's less going on up
+  there. That leaves a lot less work for the RoFormer half, a transformer which alternates between looking across
+  frequencies (which harmonics belong to the same voice?) and along time (where is that voice going?). It does this six
+  times over, then everything is expanded back to full size to make the mask.</p>
+</details>
+
+<h2>A custom runtime</h2>
+<p>My first attempt used ONNX Runtime Web, a common choice for running models in the browser. It ran at approximately 19×
+real time on my Mac, but on my iPhone, Safari kept killing the tab after a few seconds, likely due to ONNX Runtime Web's
+peak GPU memory usage of over 500 MB. Although I never confirmed that memory was the cause, I decided it would be more fun
+to ditch ONNX Runtime and asked Claude to write a custom inference runtime specifically for VocalSplit.</p>
+<p>The runtime is about 1,200 lines of JavaScript and WGSL, and since the network never changes, it can work out in
+advance which tensors can share memory. It precomputes the network's GPU dispatch sequence and replays it for each audio chunk,
+bringing the GPU memory footprint down to around 110 MB.</p>
+
+<h2>Making it fast</h2>
+<p>The initial version of the custom runtime ran at about 5× real time on my iPhone, which wasn't terrible, but if that's all my
+relatively high-end phone could manage, plenty of people would be stuck below real time. Here are some of the optimisations that it now includes:</p>
+<ul>
+  <li>Each thread computes a block of results, 2 positions × 8 channel groups on my iPhone, sharing memory loads across
+    calculations. The best block size is timed on your device.</li>
+  <li>Attention scores are calculated and written to a shared buffer in a first pass and reused in the next, rather than
+    being stored in individual thread arrays.</li>
+  <li>Calculations use 16-bit floating point numbers, falling back to 32-bit numbers only on GPUs that do not support
+    them.</li>
+  <li>Activations and additions are incorporated directly into the convolutions, eliminating 126 dispatches.</li>
+  <li>The CPU and GPU work concurrently. While the GPU separates one chunk, the CPU finishes processing the previous chunk
+    and prepares the next one.</li>
+</ul>
+<div class="scroll"><table>
+  <tr><th>What changed</th><th>iPhone 17 Pro Max</th></tr>
+  <tr><td>Initial version</td><td>about 5×</td></tr>
+  <tr><td>Tiled convolutions, 16-bit attention</td><td>9×</td></tr>
+  <tr><td>Attention in two passes</td><td>15×</td></tr>
+  <tr><td>Larger tiles</td><td>27×</td></tr>
+  <tr><td>Fused steps, a faster Fourier transform, and tuning for each device</td><td>34×</td></tr>
+</table></div>
+<small>Times real time on one 30-second clip, not counting the time to load the model.</small>
+<p>I haven't bought an Android phone in a very long time, but I still wanted to make sure VocalSplit worked on them. I found
+an old phone with an Adreno 540 in a drawer, and I installed Android 17 on it (thanks to LineageOS). It turns out a
+watchdog resets the GPU if any single submission takes too long, because the system assumes it has stopped responding. On this phone the limit was approximately 2 seconds, but each 4-second chunk required 9 seconds of processing.
+To overcome this, the first chunk is now processed in small, timed batches to determine how much work a device can handle
+in a single submission.</p>
+
+<h2>How good is it?</h2>
+<p>The standard measure of stem separation performance is the signal-to-distortion ratio, or SDR, which compares the energy
+of the true stem with that of the error in the model's output. Every 10 dB increase represents a tenfold increase in this
+ratio. On the MUSDB18-HQ test set, VocalSplit averages 10.21 dB for vocals and 16.84 dB for instrumentals.</p>
+<div class="scroll"><table>
+  <tr><th>Model</th><th>Vocals SDR</th><th>Weights</th><th>Speed, M2&nbsp;Max</th></tr>
+  <tr><td><a href="https://arxiv.org/abs/2612.27694">Stem Fission</a> (Meta)</td><td>15.1 dB</td><td>905M</td><td>–</td></tr>
+  <tr><td><a href="https://github.com/ArchiMickey/SubRoformer">SubRoformer</a></td><td>~12.5 dB*</td><td>97M</td><td>1.2×</td></tr>
+  <tr><td><b>VocalSplit</b></td><td><b>10.2 dB</b></td><td><b>14M</b></td><td><b>43×</b></td></tr>
+  <tr><td>Apple Music Sing's model</td><td>7.2 dB</td><td>7.8M</td><td>39×</td></tr>
+</table></div>
+<small>Averages over all 50 songs. VocalSplit's was measured in PyTorch with the weights used here. Stem Fission's comes
+from its paper, and it needs a data centre GPU. It and SubRoformer separate four stems, not only vocals. Apple's model was
+run outside the Music app, on the CPU; it's built for live playback and only looks 0.37 seconds ahead.<br>
+* Estimated from its published score of 12.69 dB, which uses a different kind of average.</small>
+
+<h2>Making it small</h2>
+<p>At 16-bit precision the weights are a 28 MB download. Rounding them all to 8 bits halves that and only costs 0.03 dB, but
+rounding them all to 4 bits ruins it: the vocals barely go away. However, the weights don't matter equally: nudge some and
+the output hardly moves, nudge others and you can clearly hear it. I measured that by running several songs through the
+network and working backwards from the output so that each group of weights gets only the precision it needs. The average
+now comes to about 4 bits, but they're <em>the right 4 bits</em>. The download is under 8 MB, and my iPhone unpacks it
+in less than a tenth of a second.</p>
+
+<h2>Lyrics</h2>
+<p>What fun is removing vocals from a song if you don't know the words? VocalSplit queries
+<a href="https://lrclib.net">LRCLIB</a> with your song's title and artist in order to
+find matching lyrics. If
+you don't want this you can turn it off in the menu. The audio never gets sent anywhere.</p>
+
+<h2>Where it comes from</h2>
+<p>This player is borrowed from the audio side of VidCore, my media player for macOS and iOS. It does the same trick with
+vocals and lyrics, but being a native app it can use the Neural Engine in Apple's chips, which is faster and easier on
+the battery. My iPhone hits about 60× real time there, almost double what it manages on this page.</p>
+<p>It's a video player first, though. It can AirPlay almost anything, write subtitles by listening to the audio, and even
+colourise black and white films <em>as they play</em> (on a Mac, with the DDColor add-on). It also teaches the rest of
+your Mac about MKV files: QuickTime and Final Cut Pro can open them, and Finder gets thumbnails, previews and subtitle
+search.</p>
+<p>VidCore is free and open source. The Mac app is on <a href="https://github.com/ptaru/VidCore">GitHub</a>, and the
+iPhone app is on <a href="https://testflight.apple.com/join/srM3XBtF">TestFlight</a>.</p>
+
+<h2>Credits</h2>
+<p>VocalSplit's network is the vocals part of SC-Former Small, which was trained on the MUSDB18-HQ and MoisesDB data sets.
+It wouldn't be possible without the research and work of
+<a href="https://github.com/ZFTurbo/Music-Source-Separation-Training">Roman Solovyev</a> and so many others.
+Sources are available on <a href="https://github.com/ptaru/vocalsplit-web">GitHub</a>.</p>
+
+<h2>Licence</h2>
+<details>
+  <summary>MIT License</summary>
+  <p>Copyright (c) 2026 Tarun (ptaru)<br>
+  Copyright (c) 2024 Roman Solovyev (ZFTurbo)</p>
+  <p>Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:</p>
+  <p>The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.</p>
+  <p>THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.</p>
+</details>
+<p id="back"><a href="./" target="_self">Back to VocalSplit</a></p>
+<script>
+  if (self !== top) document.getElementById('back').remove(); // the sheet has its own button
+</script>
+</html>

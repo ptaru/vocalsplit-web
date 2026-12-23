@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 426 426">
+  <!-- The placeholder's note. Its lower part is lit as the vocals slider's level is. -->
+  <linearGradient id="tile" x2="0" y2="1"><stop stop-color="#1f8f57"/><stop offset="1" stop-color="#0b5c38"/></linearGradient>
+  <clipPath id="level"><path d="M0 214H426V426H0Z"/></clipPath>
+  <path fill="url(#tile)" d="M0 0H426V426H0Z"/>
+  <path fill="#6fbf94" fill-rule="evenodd" d="M165 147Q165 138 173.5 135L270 102.5Q282 99 282 111V247C282 274 262 291 241 291C226 291 216 281 216 268C216 247 235 234 262 231Q267 230.5 267 225V166Q267 160 261.5 162L185 187Q180 189 180 194V281C180 308 160 325 139 325C124 325 114 315 114 302C114 281 133 268 160 265Q165 264.5 165 259Z"/>
+  <path fill="#fff" fill-rule="evenodd" clip-path="url(#level)" d="M165 147Q165 138 173.5 135L270 102.5Q282 99 282 111V247C282 274 262 291 241 291C226 291 216 281 216 268C216 247 235 234 262 231Q267 230.5 267 225V166Q267 160 261.5 162L185 187Q180 189 180 194V281C180 308 160 325 139 325C124 325 114 315 114 302C114 281 133 268 160 265Q165 264.5 165 259Z"/>
+</svg>

@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>VocalSplit self-test</title>
+<!-- Scores models/test_mix.wav against test_voc.wav. ?profile adds kernel timings. -->
+<body style="font:18px system-ui"><pre id="o" style="white-space:pre-wrap">running…</pre>
+<script type="module">
+const o=document.getElementById('o'), log=(s)=>o.textContent+='\n'+s;
+try{
+const load=async n=>{const a=await new OfflineAudioContext(2,1,44100).decodeAudioData(await (await fetch(n)).arrayBuffer());return [a.getChannelData(0),a.getChannelData(1)];};
+const mix=await load('models/test_mix.wav'), ref=await load('models/test_voc.wav');
+log('gpu in page: '+!!navigator.gpu);
+const w=new Worker('./worker.js',{type:'module'});
+const est=[0,1].map(()=>new Float32Array(mix[0].length)); const t0=performance.now();
+w.onerror=e=>log('worker error '+e.message);
+w.onmessage=({data:d})=>{ if(d.type==='status')log(d.text); if(d.type==='error')log('ERR '+d.text+' '+d.detail);
+ if(d.type==='audio'){est[0].set(d.left,d.start);est[1].set(d.right,d.start);log(d.index+'/'+d.count+' '+d.backend+' '+d.speed.toFixed(2)+'x');}
+ if(d.type==='done'){let s=0,n=0;for(let c=0;c<2;c++)for(let i=0;i<est[c].length;i++){s+=ref[c][i]**2;n+=(ref[c][i]-est[c][i])**2;}log('SDR '+(10*Math.log10(s/n)).toFixed(2)+' dB in '+((performance.now()-t0)/1000).toFixed(1)+'s');}};
+const q=new URLSearchParams(location.search), frames=Number(q.get('frames')||176);
+log('frames: '+frames);
+w.postMessage({left:mix[0],right:mix[1],frames,profile:q.has('profile')});
+}catch(e){log('ERR '+e)}
+</script>

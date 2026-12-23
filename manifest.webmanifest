@@ -1,0 +1,15 @@
+{
+  "name": "VocalSplit",
+  "short_name": "VocalSplit",
+  "description": "Turn down the vocals in any song, on your device.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0c4127",
+  "theme_color": "#0c4127",
+  "icons": [
+    { "src": "icons/192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

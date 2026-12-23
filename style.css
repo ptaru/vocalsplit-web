@@ -1,0 +1,342 @@
+/* Modelled on VidCore's iPhone audio player. */
+:root {
+  color-scheme: dark;
+  font: 17px/1.3 -apple-system, system-ui, sans-serif;
+  --button: 44px;
+  --margin: 28px;
+  --spring: cubic-bezier(.3, 1.45, .5, 1);
+  --smooth: cubic-bezier(.3, .9, .3, 1);
+  --thumbnail: 56px;
+  --rim-color: #ffffff2b;
+  --rim: inset 0 0 0 .5px var(--rim-color);
+  /* Placeholder cover and its background. */
+  --tile: linear-gradient(#1f8f57, #0b5c38);
+  --note: #b5e8cb;
+  --backdrop: linear-gradient(#1c8952, #157648, #0e623c);
+}
+/* Safari cannot draw behind its bars, so the background fades to a plain colour at each end. */
+:root, .scene { --top: #0c4127; --bottom: #051f13; }
+/* Safari only honours this on the touched element. */
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; touch-action: none; }
+html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
+body {
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  inset: 0;
+  height: auto;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  color: #fff;
+  background: var(--top);
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+button { border: 0; padding: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+button:disabled { opacity: .4; cursor: default; }
+:focus-visible { outline: 2px solid #7ab8ff; outline-offset: 2px; }
+svg { width: 24px; height: 24px; fill: currentColor; flex: none; }
+svg .line { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+
+#background { position: fixed; inset: 0; z-index: -1; overflow: hidden; }
+.scene { position: absolute; inset: 0; overflow: hidden; background: var(--backdrop); }
+.scene canvas { display: block; width: 100%; height: 100%; object-fit: cover; transform: scale(1.3); }
+.scene::after { content: ''; position: absolute; inset: 0;
+  background:
+    linear-gradient(var(--top), #0000 110px, #0000 calc(100% - 110px), var(--bottom)),
+    linear-gradient(#0000005c, #00000085, #000000c2); }
+
+.edge { position: fixed; left: 0; right: 0; height: 6px; pointer-events: none; }
+
+.glass {
+  background: #ffffff1f;
+  box-shadow: var(--rim), 0 4px 16px #0000002e;
+  -webkit-backdrop-filter: blur(20px) saturate(1.6);
+  backdrop-filter: blur(20px) saturate(1.6);
+}
+
+header { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: min(960px, 100% - 2 * var(--margin)); margin: 8px auto; }
+.round { width: var(--button); height: var(--button); border-radius: 50%; flex: none;
+  display: grid; place-items: center; }
+#file-name { position: relative; min-width: 0; padding: 12px 18px; border-radius: 99px; font-size: .88rem; font-weight: 600; }
+/* Clipped here: on the glass, Safari would cut off its shadow. */
+#name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;
+  width: min(460px, 100% - 2 * var(--margin)); margin: 0 auto; padding-bottom: 8px; }
+
+#stage { flex: 1; min-height: 0; position: relative; container-type: size; }
+#art {
+  position: absolute; inset: 0; margin: auto;
+  width: min(100cqw, 100cqh - 24px, 430px); aspect-ratio: 1; height: fit-content;
+  /* app.js uses translate and transform, so this uses scale. */
+  scale: .86;
+  transition: scale .45s var(--spring), translate .46s var(--smooth), transform .46s var(--smooth);
+}
+.playing #art { scale: 1; }
+#art:disabled { opacity: 1; }
+.picture { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 16px;
+  object-fit: contain; filter: drop-shadow(0 12px 18px #00000052); }
+#placeholder { background: var(--tile); fill: var(--note); }
+
+/* Masked on the frame: Safari redraws a mask on a scrolling element late. */
+#lyrics-frame { position: absolute; inset: 0 -16px; visibility: hidden; opacity: 0; translate: 0 16px;
+  transition: opacity .46s var(--smooth), translate .46s var(--smooth), visibility .46s;
+  -webkit-mask-image: linear-gradient(#0000, #000 10%, #000 90%, #0000);
+  mask-image: linear-gradient(#0000, #000 10%, #000 90%, #0000); }
+#lyrics { height: 100%; position: relative; overflow: hidden auto; overscroll-behavior: contain;
+  padding: 16cqh 16px 72cqh; scrollbar-width: none; }
+#lyrics, #lyrics * { touch-action: pan-y; }
+#lyrics > * { display: block; width: 100%; padding: 8px 0; text-align: left; font-size: 2rem;
+  line-height: 1.25; font-weight: 700; }
+/* text-shadow, as Safari leaves seams with filter: blur. */
+#lyrics > button { opacity: var(--fade); color: #fff0; text-shadow: 0 0 var(--blur) #fff;
+  transform: scale(.95); transform-origin: left; transition: opacity .38s ease-in-out,
+  color .38s ease-in-out, text-shadow .38s ease-in-out, transform .38s ease-in-out; }
+#lyrics > button.current { opacity: 1; transform: none; transition: transform .38s ease-in-out; }
+#lyrics > button.current, #lyrics > button.sharp,
+#lyrics.browsing > button { color: #fff; text-shadow: 0 0 0 #fff0; }
+#lyrics.browsing > button:not(.current) { opacity: .72; }
+#lyrics > button.gap:not(.current), #lyrics > button.gap:last-child { opacity: 0; }
+.gap span { display: inline-block; margin-right: 2px; opacity: calc(.35 + .65 * var(--filled, 0));
+  transform: scale(calc(1 + .6 * var(--filled, 0))); transition: opacity .12s linear, transform .12s linear; }
+#lyrics .latin, #lyrics .original { display: block; }
+#lyrics:not(.romanised) .latin { display: none; }
+#lyrics .latin::first-letter { text-transform: uppercase; }
+#lyrics.romanised .original { margin-top: 2px; font-size: .6em; font-weight: 600; opacity: .85; }
+#romanise { position: absolute; left: 0; bottom: 0; z-index: 1; visibility: hidden; opacity: 0;
+  transition: opacity .3s, visibility .3s, background .2s, color .2s; }
+.lyrics-shown.can-romanise #romanise { visibility: visible; opacity: 1; }
+#romanise[aria-pressed=true] { background: #ffffffe6; color: #1c1c1e; }
+#romanise svg { width: 32px; }
+#romanise .line { stroke-width: 1.8; stroke-linejoin: round; }
+#lyrics.plain { padding: 8cqh 16px; }
+#lyrics.plain > * { font-size: 1.3rem; padding: 3px 0; }
+.lyrics-shown #lyrics-frame { visibility: visible; opacity: 1; translate: none; }
+#more-slot { position: relative; z-index: 2; flex: none; }
+#menu { position: absolute; top: -6px; right: 0; min-width: 200px; padding: 8px 0;
+  border-radius: 28px; }
+/* Parts fade separately: fading the whole would leave the glass nothing to blur. */
+#menu { transform-origin: 100% 6px; transition: scale .38s var(--spring),
+  background-color .2s, box-shadow .2s, visibility .38s; }
+#menu button, #menu::before { transition: opacity .2s; }
+#menu[hidden] { display: block; visibility: hidden; scale: .2; background-color: #fff0;
+  box-shadow: none; }
+#menu[hidden] button, #menu[hidden]::before { opacity: 0; }
+#menu[hidden] { transition: scale .12s ease-in, background-color .07s .05s, box-shadow .07s .05s,
+  visibility 0s .12s; }
+#menu[hidden] button, #menu[hidden]::before { transition: opacity .07s .05s; }
+#menu button { display: block; width: 100%; padding: 11px 24px; text-align: left; white-space: nowrap; }
+#menu [role=switch] { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+#menu #autoplay { margin-top: 8px; padding-top: 15px; border-top: 1px solid #ffffff26; }
+.switch { width: 44px; height: 26px; margin: -3px 0; padding: 2px; border-radius: 99px; background: #ffffff38;
+  transition: background .2s; }
+.switch::before { content: ''; display: block; width: 22px; height: 22px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 4px #0004; transition: translate .2s var(--smooth); }
+[aria-checked=true] > .switch { background: #34c759; }
+[aria-checked=true] > .switch::before { translate: 18px; }
+
+#controls { display: flex; flex-direction: column; gap: 18px; }
+
+#unsupported { padding: 14px 18px; border-radius: 18px; color: #1c1c1e; background: #fff; box-shadow: 0 2px 12px #0006; }
+#unsupported p { margin: 3px 0 0; font-size: .88rem; color: #1c1c1ecc; }
+
+#heading { display: flex; align-items: center; min-height: var(--thumbnail); }
+#thumb { width: 0; flex: none; transition: width .46s var(--smooth); }
+.lyrics-shown #thumb { width: calc(var(--thumbnail) + 12px); }
+#titles { flex: 1; min-width: 0; }
+.empty #titles { cursor: pointer; }
+#title, #details { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#title { font-size: 1.18rem; font-weight: 700; }
+#details { color: #ffffffb3; }
+
+/* Keeps the row one button high. */
+#karaoke-slot { width: var(--button); height: var(--button); position: relative; flex: none; z-index: 1;
+  margin-left: 12px; }
+#karaoke {
+  position: absolute; bottom: 0; width: var(--button); height: var(--button);
+  border-radius: 99px; cursor: pointer;
+  transform-origin: bottom right;
+  transition: height .36s var(--spring), transform .38s var(--spring);
+}
+#karaoke.disabled { opacity: .4; pointer-events: none; }
+#karaoke.expanded { height: 104px; }
+#karaoke.expanded.touched { transform: scale(2); }
+/* Browsers drop a rounded overflow clip during compositing. */
+#karaoke .clip { position: absolute; inset: 0; clip-path: inset(0 round 99px); isolation: isolate; }
+#karaoke .level { position: absolute; left: 0; right: 0; bottom: 0; background: #fff; opacity: 0;
+  transition: opacity .16s ease-out .2s; }
+#karaoke.expanded .level { opacity: 1; transition-delay: 0s; }
+#karaoke .face { position: absolute; bottom: 0; width: var(--button); height: var(--button);
+  display: grid; place-items: center; mix-blend-mode: difference; }
+.ring { transform: rotate(-90deg); }
+.ring circle { fill: none; stroke: #ffffff40; stroke-width: 2.5; }
+.ring .arc { stroke: #fff; stroke-linecap: round; stroke-dasharray: 100; transition: stroke-dashoffset .3s; }
+
+.bar { position: relative; height: 32px; display: flex; align-items: center; cursor: pointer;
+  border-radius: 8px; }
+.bar.disabled { opacity: .4; cursor: default; }
+.track { position: relative; flex: 1; height: 6px; margin: 0; border-radius: 99px;
+  overflow: hidden; background: #ffffff38;
+  transition: height .4s var(--spring), margin .4s var(--spring), background .3s .08s; }
+.fill, .ready { position: absolute; inset: 0 auto 0 0; width: 0; }
+.ready { background: #ffffff24; }
+.fill { background: #ffffff9e; transition: background .3s .08s; }
+.bar.active .track { height: 14px; margin: 0 -8px; background: #ffffff52; transition-delay: 0s; }
+.bar.active .fill { background: #fff; transition-delay: 0s; }
+/* Touch screens leave :hover on the last tap. */
+@media (hover: hover) {
+  .bar:not(.disabled):hover .track { height: 14px; margin: 0 -8px; background: #ffffff52;
+    transition-delay: 0s; }
+  .bar:not(.disabled):hover .fill { background: #fff; transition-delay: 0s; }
+}
+
+#times { display: flex; justify-content: space-between; align-items: center; position: relative;
+  font-size: .72rem; color: #ffffffc2; font-variant-numeric: tabular-nums; }
+#format { position: absolute; left: 50%; transform: translateX(-50%); padding: 3px 7px; border-radius: 5px;
+  background: #ffffff1f; font-size: .66rem; font-weight: 600; }
+#format:empty { display: none; }
+#speed { height: 0; text-align: center; font-size: .7rem; color: #ffffffc2; transform: translateY(4px); }
+
+#transport { display: flex; justify-content: center; align-items: center; gap: min(56px, 12vw); }
+#transport button { width: var(--button); height: var(--button); display: grid; place-items: center; }
+#transport svg { width: 34px; height: 34px; }
+#transport text { font-size: 7px; font-weight: 700; text-anchor: middle; }
+#transport #play { width: 64px; height: 64px; }
+#play svg { width: 44px; height: 44px; }
+#play .when-playing, .playing #play .when-paused { display: none; }
+.playing #play .when-playing { display: block; }
+
+#footer { position: relative; min-height: 2.6em; text-align: center; text-wrap: balance; font-size: .72rem; color: #ffffff99; }
+
+#footer div a, #credit a { color: inherit; }
+#credit { font-size: .72rem; color: #ffffff99; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Shown by guide.js. */
+.note { position: absolute; z-index: 3; display: flex; width: max-content; font-size: .82rem; font-weight: 600;
+  color: #fff; opacity: 0; visibility: hidden; transition: opacity .3s, visibility .3s; }
+.note.shown { opacity: 1; visibility: visible; }
+.note > svg { width: 34px; height: 30px; filter: drop-shadow(0 1px 3px #0009); }
+.note > span { padding: 6px 12px; border-radius: 14px; color: #1c1c1e; background: #fff;
+  box-shadow: 0 2px 12px #0006; }
+.note button { font-weight: inherit; text-decoration: underline; text-underline-offset: 3px; }
+#note-open { top: calc(100% + 3px); left: 13px; }
+#note-open > span { margin-top: 7px; }
+#note-export { top: calc(100% + 3px); right: 13px; }
+#note-export > span { margin-top: 7px; }
+#note-karaoke, #note-slow { bottom: calc(100% + 3px); right: 13px; align-items: flex-start; }
+#note-karaoke > span, #note-slow > span { margin-top: -7px; }
+#about { position: relative; }
+#about::before { content: ' · '; }
+#about.wrapped::before { content: '\A'; white-space: pre; }
+/* Larger tap target, including the line before it while the guide points here. */
+#about > a:first-child::after { content: ''; position: absolute; inset: -12px -16px; }
+#about:has(.shown) > a:first-child::after { left: -15em; }
+#footer #note-about { bottom: calc(100% + 1px); right: 6px; align-items: flex-start; color: #fff; text-decoration: none; }
+#note-about > span { margin-top: 1px; }
+
+#sheet { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; color: inherit;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); background: #141414; }
+@media (prefers-color-scheme: light) { #sheet { background: #fff; } }
+#sheet iframe { display: block; width: 100%; height: 100%; border: 0; }
+#sheet button { position: absolute; top: calc(env(safe-area-inset-top) + 8px); right: var(--margin); background: #1c1c1ecc; }
+
+/* Eased corners, with larger radii to look as round. */
+@supports (corner-shape: superellipse(1.5)) {
+  .picture, #menu, #format, .bar, #unsupported { corner-shape: superellipse(1.5); }
+  .picture { border-radius: 21px; }
+  #menu { border-radius: 36px; }
+  #unsupported { border-radius: 23px; }
+  #format { border-radius: 6.5px; }
+  .bar { border-radius: 10px; }
+  #file-name { border-radius: 24px / 50%; corner-shape: superellipse(1.064); }
+  .note > span { border-radius: 16.5px / 50%; corner-shape: superellipse(1.064); }
+  #karaoke { border-radius: 22px; corner-shape: superellipse(1);
+    transition: height .36s var(--spring), transform .38s var(--spring), border-radius .36s, corner-shape .36s; }
+  #karaoke.expanded { border-radius: 22px / 24.2px; corner-shape: superellipse(1.064); }
+  #karaoke .clip { border-radius: inherit; corner-shape: inherit; clip-path: border-box; }
+  /* Safari misplaces the blur behind such a corner without its own layer. */
+  #menu, #file-name, #karaoke { -webkit-backdrop-filter: none; backdrop-filter: none; isolation: isolate; }
+  #menu::before, #file-name::before, #karaoke::before { content: ''; position: absolute; inset: 0;
+    z-index: -1; border-radius: inherit; corner-shape: inherit;
+    -webkit-backdrop-filter: blur(20px) saturate(1.6); backdrop-filter: blur(20px) saturate(1.6);
+    /* The blur washes out the rim below. */
+    box-shadow: var(--rim); }
+}
+
+/* Eased capsule ends for 44px. Clips only inner layers, to keep the shadow; the rim lies between the outlines. */
+@supports (clip-path: shape(from 0 0, line to 1px 1px, close)) {
+  #file-name { display: flex; align-items: center; height: 44px; padding: 0 18px;
+    --outer: 38.998px 0,
+      line to calc(100% - 38.998px) 0,
+      curve to calc(100% - 12.702px) 2.061px with calc(100% - 26.964px) 0 / calc(100% - 17.118px) 0,
+      arc to calc(100% - 12.702px) calc(100% - 2.061px) of 22px cw,
+      curve to calc(100% - 38.998px) 100% with calc(100% - 17.118px) 100% / calc(100% - 26.964px) 100%,
+      line to 38.998px 100%,
+      curve to 12.702px calc(100% - 2.061px) with 26.964px 100% / 17.118px 100%,
+      arc to 12.702px 2.061px of 22px cw,
+      curve to 38.998px 0 with 17.118px 0 / 26.964px 0,
+      close;
+    --inner: 38.998px 0.5px,
+      line to calc(100% - 38.998px) 0.5px,
+      curve to calc(100% - 12.913px) 2.514px with calc(100% - 26.964px) 0.5px / calc(100% - 17.329px) 0.5px,
+      arc to calc(100% - 12.913px) calc(100% - 2.514px) of 21.5px cw,
+      curve to calc(100% - 38.998px) calc(100% - 0.5px) with calc(100% - 17.329px) calc(100% - 0.5px) / calc(100% - 26.964px) calc(100% - 0.5px),
+      line to 38.998px calc(100% - 0.5px),
+      curve to 12.913px calc(100% - 2.514px) with 26.964px calc(100% - 0.5px) / 17.329px calc(100% - 0.5px),
+      arc to 12.913px 2.514px of 21.5px cw,
+      curve to 38.998px 0.5px with 17.329px 0.5px / 26.964px 0.5px,
+      close; }
+  #name { min-width: 0; }
+  /* Upright; round until it opens. */
+  #karaoke {
+    --outer: 0 calc(100% - min(38.998px, 50%)),
+      line to 0 min(38.998px, 50%),
+      curve to 2.061px 12.702px with 0 min(26.964px, 13.328px + 17.48%) / 0 17.118px,
+      arc to calc(100% - 2.061px) 12.702px of 22px cw,
+      curve to 100% min(38.998px, 50%) with 100% 17.118px / 100% min(26.964px, 13.328px + 17.48%),
+      line to 100% calc(100% - min(38.998px, 50%)),
+      curve to calc(100% - 2.061px) calc(100% - 12.702px) with 100% calc(100% - min(26.964px, 13.328px + 17.48%)) / 100% calc(100% - 17.118px),
+      arc to 2.061px calc(100% - 12.702px) of 22px cw,
+      curve to 0 calc(100% - min(38.998px, 50%)) with 0 calc(100% - 17.118px) / 0 calc(100% - min(26.964px, 13.328px + 17.48%)),
+      close;
+    --inner: 0.5px calc(100% - min(38.998px, 50%)),
+      line to 0.5px min(38.998px, 50%),
+      curve to 2.514px 12.913px with 0.5px min(26.964px, 13.328px + 17.48%) / 0.5px 17.329px,
+      arc to calc(100% - 2.514px) 12.913px of 21.5px cw,
+      curve to calc(100% - 0.5px) min(38.998px, 50%) with calc(100% - 0.5px) 17.329px / calc(100% - 0.5px) min(26.964px, 13.328px + 17.48%),
+      line to calc(100% - 0.5px) calc(100% - min(38.998px, 50%)),
+      curve to calc(100% - 2.514px) calc(100% - 12.913px) with calc(100% - 0.5px) calc(100% - min(26.964px, 13.328px + 17.48%)) / calc(100% - 0.5px) calc(100% - 17.329px),
+      arc to 2.514px calc(100% - 12.913px) of 21.5px cw,
+      curve to 0.5px calc(100% - min(38.998px, 50%)) with 0.5px calc(100% - 17.329px) / 0.5px calc(100% - min(26.964px, 13.328px + 17.48%)),
+      close; }
+  #file-name, #karaoke, #karaoke.expanded { border-radius: 22px; corner-shape: round; background: none;
+    box-shadow: 0 4px 16px #0000002e; isolation: isolate; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  #file-name::before, #file-name::after, #karaoke::before, #karaoke::after { content: ''; position: absolute;
+    inset: 0; z-index: -1; border-radius: 0; box-shadow: none; }
+  #file-name::before, #karaoke::before { background: #ffffff1f;
+    -webkit-backdrop-filter: blur(20px) saturate(1.6); backdrop-filter: blur(20px) saturate(1.6); }
+  #file-name::before, #karaoke::before, #karaoke .clip { clip-path: shape(from var(--outer)); }
+  #file-name::after, #karaoke::after { background: var(--rim-color);
+    clip-path: shape(evenodd from var(--outer), move to var(--inner)); }
+}
+
+/* Side by side. */
+@media (orientation: landscape) and (min-width: 580px) {
+  main { flex-direction: row; align-items: center; gap: 32px; width: min(960px, 100% - 2 * var(--margin)); }
+  #stage { flex: 0 0 44%; align-self: stretch; }
+  #controls { flex: 1; min-width: 0; }
+}
+@media (max-height: 650px) {
+  #controls { gap: 6px; }
+}
+@media (max-width: 370px) {
+  :root { --margin: 20px; }
+  #note-export, #note-slow { font-size: .7rem; }
+  #note-export > span, #note-slow > span { padding: 6px 9px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before { transition: none !important; }
+  #art { scale: 1; }
+}

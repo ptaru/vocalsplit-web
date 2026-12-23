@@ -1,0 +1,8 @@
+# Only for the test pages
+models/reference.*
+.DS_Store
+__pycache__/
+# Local test files
+_t*
+*.wav
+dist/
