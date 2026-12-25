@@ -113,13 +113,15 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;
 #romanise .line { stroke-width: 1.8; stroke-linejoin: round; }
 /* Words fill as they are sung, with a soft edge. Only the current line, as a mask would cut off the blur of the others. */
 @property --unsung { syntax: '<number>'; inherits: true; initial-value: 1; }
-#lyrics > button.current.timed { --unsung: .45; transition: transform .38s ease-in-out, --unsung .38s ease-in-out; }
+/* Set before a line is current, so that it does not begin white. The fade is for words that arrive while it is sung. */
+#lyrics > button.timed { --unsung: .45; }
+#lyrics > button.current.timed { transition: transform .38s ease-in-out, --unsung .38s ease-in-out; }
 .word { display: inline-block; max-width: 100%; }
 .current .word { --edge: calc(var(--sung, 0) * (100% + .35em)); padding: .4em .06em; margin: -.4em -.06em;
   -webkit-mask-image: linear-gradient(90deg, #000 calc(var(--edge) - .35em), rgb(0 0 0 / var(--unsung)) var(--edge));
   mask-image: linear-gradient(90deg, #000 calc(var(--edge) - .35em), rgb(0 0 0 / var(--unsung)) var(--edge));
   translate: 0 calc(-.04em * var(--sung, 0) * (2 - var(--sung, 0))); }
-@media (prefers-contrast: more) { #lyrics > button.current.timed { --unsung: .65; } }
+@media (prefers-contrast: more) { #lyrics > button.timed { --unsung: .65; } }
 @media (prefers-reduced-motion) { .current .word { translate: none; } }
 #lyrics .latin .word:first-child::first-letter { text-transform: uppercase; }
 #lyrics.plain { padding: 8cqh 16px; }
