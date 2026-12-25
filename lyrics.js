@@ -1,12 +1,20 @@
 const FOCUS = 0.28; // height of the current line, as a fraction
 const BROWSE = 3000; // ms after scrolling before following again
 
-// How much of a word has been sung, paced by when each letter starts, so a held one holds the fill.
-function sung({ end, letters }, time) {
-  const next = letters.findIndex((start) => start > time), i = (next < 0 ? letters.length : next) - 1;
-  if (i < 0) return 0;
-  const until = next < 0 ? end : letters[next];
-  return (i + Math.min(1, (time - letters[i]) / Math.max(0.02, until - letters[i]))) / letters.length;
+const SMOOTH = 0.1; // seconds either side
+
+// How much of a word has been sung, paced by when each letter starts, so a held one holds the fill. Letters can be a few
+// hundredths of a second apart, so the pace is averaged over a moment, and less of one near the ends of the word.
+function sung({ start, end, letters }, time) {
+  if (time < start + 0.001) return 0;
+  if (time > end - 0.001) return 1;
+  const share = (i) => Math.min(1, i / (letters.length - 0.5)); // the last letter gets half
+  const area = (until) => letters.reduce((sum, from, i) => {
+    const to = letters[i + 1] ?? end, past = Math.min(until, to) - from;
+    return past > 0 ? sum + past * (share(i) + (share(i + 1) - share(i)) * past / (to - from) / 2) : sum;
+  }, 0);
+  const reach = Math.min(SMOOTH, time - start, end - time);
+  return (area(time + reach) - area(time - reach)) / (2 * reach);
 }
 
 export function createLyrics(element, { seek }) {
