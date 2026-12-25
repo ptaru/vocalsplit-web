@@ -10,7 +10,7 @@ function sung({ end, letters }, time) {
 }
 
 export function createLyrics(element, { seek }) {
-  let lines = [], rows = [], active = -1, browsedAt = -BROWSE, settle = 0;
+  let lines = [], rows = [], active = -1, now = 0, browsedAt = -BROWSE, settle = 0;
   let added = 0; // 1 if a first break was added
 
   for (const type of ['touchstart', 'touchmove', 'wheel']) {
@@ -99,6 +99,7 @@ export function createLyrics(element, { seek }) {
     set(next) {
       lines = next ?? [];
       active = -1;
+      now = 0;
       resume();
       const timed = lines.length > 0 && lines[0].time !== null;
       // The wait for the first line is a break too.
@@ -134,6 +135,7 @@ export function createLyrics(element, { seek }) {
     },
 
     update(time) {
+      now = time;
       if (!rows.length || lines[0].time === null) return;
       let next = -1;
       while (next + 1 < lines.length && lines[next + 1].at <= time) next++;
@@ -155,9 +157,11 @@ export function createLyrics(element, { seek }) {
       });
     },
 
-    // When each word of a line is sung: [{ text, latin, start, end, letters }].
+    // When each word of a line is sung: [{ text, latin, start, end, letters }]. Lines already begun keep their first times.
     time(index, words) {
-      lines[index + added].words = words;
+      const line = lines[index + added];
+      if (line.words && Math.min(line.at, line.words[0].start, words[0].start) <= now) return;
+      line.words = words;
       draw(index + added);
       place();
     },

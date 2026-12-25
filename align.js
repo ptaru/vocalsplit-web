@@ -7,9 +7,40 @@ const PRIOR = 3; // cost of each second between a line's timestamp and its start
 const SKIP = 5; // cost of each frame between words that is neither silent nor in the lyrics
 const FLOOR = -12; // log-probabilities are raised to this, so one bad frame cannot rule out a path
 const STRETCH = 2, SLACK = 2; // a line lasts at most SLACK seconds + STRETCH x its length at the song's median pace
+const HUSH = 0.5; // cost of each quiet frame inside a word, which would otherwise stretch over the breath after a phrase
+const QUIET = 12; // decibels below the loud parts of the vocals so far
+const OFFSET = 0.4; // seconds the timestamps must be out by, as a whole, to be corrected
 const BLANK = 0;
 const IMPOSSIBLE = -1e9;
 export const FRAME = 0.02; // seconds
+
+/** Tells quiet frames from sung ones. Takes each frame's mean square, in order. */
+export function createQuiet() {
+  const counts = new Array(61).fill(0); // frames at each level, from -60 dB
+  let total = 0, before = 0;
+  return (power) => {
+    const level = 10 * Math.log10((power + before) / 2 + 1e-12);
+    before = power;
+    if (level > -60) {
+      counts[Math.min(60, Math.floor(level + 60))]++;
+      total++;
+    }
+    // A fifth of the frames so far are louder than this.
+    let loud = 60;
+    for (let above = counts[60]; loud > 0 && above < total / 5; above += counts[loud]) loud--;
+    return level < loud - 60 - QUIET;
+  };
+}
+
+// The lines with their timestamps moved by however far most of them were out, or null if they were about right. Lines
+// such as "la la la" fit in many places, so they have no say.
+function correct(lines, found) {
+  const gaps = lines.flatMap(({ time, words }, i) => (new Set(words.map(String)).size > 2 ? [found[i][0].start - time] : []))
+    .sort((a, b) => a - b);
+  const offset = gaps[gaps.length >> 1];
+  if (gaps.length < 5 || Math.abs(offset) < OFFSET) return null;
+  return lines.map(({ time, words }) => ({ time: time + offset, words }));
+}
 
 /**
  * `lines` are [{ time, words }] in order, each word a list of letter ids and neither ever empty. `frames` is the length of
@@ -39,7 +70,7 @@ export function createAligner(lines, frames, classes) {
   score[0] = 0;
   // Only the states a finished path could be in are visited and stored.
   let steps = new Uint8Array(65536), used = 0;
-  const rowStart = [], rowLow = [], values = [];
+  const rowStart = [], rowLow = [], values = [], pieces = [];
   let expired = 0, opened = 0, low = 0, time = 0;
 
   const step = (state, at) => steps[rowStart[at] + state - rowLow[at]];
@@ -70,8 +101,9 @@ export function createAligner(lines, frames, classes) {
   return {
     get done() { return time >= frames; },
 
-    /** Adds frames of `classes` values each. False if the lyrics cannot fit the audio. */
-    add(probabilities) {
+    /** Adds frames of `classes` values each, and whether each is quiet. False if the lyrics cannot fit the audio. */
+    add(probabilities, quiet) {
+      pieces.push([probabilities, quiet]);
       const begin = time, stop = Math.min(frames, begin + probabilities.length / classes);
       for (; time < stop; time++) {
         const previousLow = low;
@@ -90,6 +122,7 @@ export function createAligner(lines, frames, classes) {
         values.push(row);
         let loudest = FLOOR;
         for (const value of row) if (value > loudest) loudest = value;
+        const hush = quiet[time - begin] ? HUSH : 0;
         const silence = Math.max(FLOOR, row[BLANK]), other = Math.max(silence, Math.fround(loudest - SKIP));
 
         if (used + high - low + 1 > steps.length) {
@@ -117,11 +150,12 @@ export function createAligner(lines, frames, classes) {
             }
             if (one > best) { best = one; move = 1; }
             if (two > best) { best = two; move = 2; }
-            emission = Math.max(FLOOR, row[tokens[token]]);
+            emission = Math.fround(Math.max(FLOOR, row[tokens[token]]) - hush);
           } else {
             if (state > 0 && score[state - 1] > best) { best = score[state - 1]; move = 1; }
             const next = state >> 1;
-            emission = next === 0 || next === count || wordOf[next] !== wordOf[next - 1] ? other : silence;
+            emission = next === 0 || next === count || wordOf[next] !== wordOf[next - 1] ? other
+              : Math.fround(silence - hush);
           }
           score[state] = best + emission;
           steps[base + state] = move;
@@ -137,6 +171,14 @@ export function createAligner(lines, frames, classes) {
       if (time !== frames) return null;
       const state = score[states - 1] >= score[states - 2] ? states - 1 : states - 2;
       return score[state] > IMPOSSIBLE / 2 ? trace(state, time, lines.length) : null;
+    },
+
+    /** Every line again, if the timestamps turn out to be early or late as a whole. Otherwise null. */
+    corrected(found) {
+      const moved = correct(lines, found);
+      if (!moved) return null;
+      const again = createAligner(moved, frames, classes);
+      return pieces.every(([probabilities, quiet]) => again.add(probabilities, quiet)) ? again.finish() : null;
     },
 
     /** The first lines, as far as every path that is still possible agrees on them. */
