@@ -11,6 +11,8 @@ const HUSH = 0.5; // cost of each quiet frame inside a word, which would otherwi
 const QUIET = 12; // decibels below the loud parts of the vocals so far
 const OFFSET = 0.4; // seconds the timestamps must be out by, as a whole, to be corrected
 const LINGER = 0.1; // seconds a word lasts after its last letter was heard, unless the next begins
+const BREAK = 5; // seconds without words that make a break, when at least
+const EMPTY = 0.6; // of it is quiet
 const BLANK = 0;
 const IMPOSSIBLE = -1e9;
 export const FRAME = 0.02; // seconds
@@ -71,7 +73,7 @@ export function createAligner(lines, frames, classes) {
   score[0] = 0;
   // Only the states a finished path could be in are visited and stored.
   let steps = new Uint8Array(65536), used = 0;
-  const rowStart = [], rowLow = [], values = [], pieces = [];
+  const rowStart = [], rowLow = [], values = [], hushed = [], pieces = [];
   let expired = 0, opened = 0, low = 0, time = 0;
 
   const step = (state, at) => steps[rowStart[at] + state - rowLow[at]];
@@ -99,6 +101,12 @@ export function createAligner(lines, frames, classes) {
     }));
     // The network hears letters as they begin, so words end too soon.
     for (const words of found) words.forEach((word, i) => { word.end = Math.min(word.end + LINGER, words[i + 1]?.start ?? Infinity); });
+    // Breaks the lyrics may not mark. What is sung in a gap that is not quiet is missing from the lyrics.
+    found.forEach((words, i) => {
+      const from = found[i - 1]?.at(-1).end, to = words[0].start;
+      const gap = hushed.slice(Math.round(from / FRAME), Math.round(to / FRAME));
+      words[0].afterBreak = to - from >= BREAK && gap.filter(Boolean).length >= EMPTY * gap.length;
+    });
     return found;
   }
 
@@ -124,6 +132,7 @@ export function createAligner(lines, frames, classes) {
 
         const at = (time - begin) * classes, row = probabilities.slice(at, at + classes);
         values.push(row);
+        hushed.push(!!quiet[time - begin]);
         let loudest = FLOOR;
         for (const value of row) if (value > loudest) loudest = value;
         const hush = quiet[time - begin] ? HUSH : 0;
