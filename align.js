@@ -10,6 +10,7 @@ const STRETCH = 2, SLACK = 2; // a line lasts at most SLACK seconds + STRETCH x 
 const HUSH = 0.5; // cost of each quiet frame inside a word, which would otherwise stretch over the breath after a phrase
 const QUIET = 12; // decibels below the loud parts of the vocals so far
 const OFFSET = 0.4; // seconds the timestamps must be out by, as a whole, to be corrected
+const LINGER = 0.1; // seconds a word lasts after its last letter was heard, unless the next begins
 const BLANK = 0;
 const IMPOSSIBLE = -1e9;
 export const FRAME = 0.02; // seconds
@@ -90,12 +91,15 @@ export function createAligner(lines, frames, classes) {
       state -= step(state, at);
     }
     let next = 0, letter = 0;
-    return lines.slice(0, lineCount).map(({ words }) => words.map((ids) => {
+    const found = lines.slice(0, lineCount).map(({ words }) => words.map((ids) => {
       const word = { start: begins[next] * FRAME, end: ends[next] * FRAME, score: total[next] / heard[next],
         letters: ids.map(() => sung[letter++] * FRAME) };
       next++;
       return word;
     }));
+    // The network hears letters as they begin, so words end too soon.
+    for (const words of found) words.forEach((word, i) => { word.end = Math.min(word.end + LINGER, words[i + 1]?.start ?? Infinity); });
+    return found;
   }
 
   return {
