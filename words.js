@@ -32,7 +32,7 @@ export function split(text) {
   return words;
 }
 
-/** `show(line, words)` gets each line's index and its words, [{ text, latin, start, end }], in order. */
+/** `show(line, words)` gets each line's index and its words, [{ text, latin, start, end, letters }], in order. */
 export function createWordSync(show) {
   let worker = null, run = 0;
 
@@ -75,7 +75,7 @@ export function createWordSync(show) {
         if (data.type === 'lines') {
           data.lines.forEach((times, i) => {
             const { index, words } = wanted[data.first + i];
-            show(index, words.map(({ text, latin }, k) => ({ text, latin, start: times[k].start, end: times[k].end })));
+            show(index, words.map(({ text, latin }, k) => ({ text, latin, ...times[k] })));
           });
         } else {
           // Line sync stays wherever there are no words.

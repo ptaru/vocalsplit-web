@@ -47,19 +47,21 @@ export function createAligner(lines, frames, classes) {
   // Follows the path in `state` after frame `end - 1` back to the start.
   function trace(state, end, lineCount) {
     const begins = new Array(wordCount).fill(0), ends = begins.slice(), heard = begins.slice(), total = begins.slice();
+    const sung = new Array(count); // each letter's first frame
     for (let at = end - 1; at >= 0; at--) {
       if (state % 2) {
         const token = state >> 1, word = wordOf[token];
         if (!heard[word]) ends[word] = at + 1;
-        begins[word] = at;
+        begins[word] = sung[token] = at;
         heard[word]++;
         total[word] += Math.max(FLOOR, values[at][tokens[token]]);
       }
       state -= step(state, at);
     }
-    let next = 0;
-    return lines.slice(0, lineCount).map(({ words }) => words.map(() => {
-      const word = { start: begins[next] * FRAME, end: ends[next] * FRAME, score: total[next] / heard[next] };
+    let next = 0, letter = 0;
+    return lines.slice(0, lineCount).map(({ words }) => words.map((ids) => {
+      const word = { start: begins[next] * FRAME, end: ends[next] * FRAME, score: total[next] / heard[next],
+        letters: ids.map(() => sung[letter++] * FRAME) };
       next++;
       return word;
     }));
