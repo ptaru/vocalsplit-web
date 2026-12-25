@@ -14,7 +14,14 @@ STRETCH.fill(2047, SQUASH[4095] + 1);
 const RATE = Uint16Array.from({ length: 256 }, (_, n) => Math.floor(65536 / (n + 1.6)));
 
 const INPUTS = 5, BINS = 48, CONTEXTS = 1024;
-const W_INIT = Math.trunc(65536 * 0.3);
+const W_INIT = Math.trunc(65536 / INPUTS);
+
+/** Deterministic stable row order sorted by per-row step size, so adjacent rows share similar scale. */
+function orderBySteps(rSteps, rows) {
+  const order = Int32Array.from({ length: rows }, (_, i) => i);
+  order.sort((a, b) => rSteps[a] - rSteps[b] || a - b);
+  return order;
+}
 
 /** The shared model. `code(bit)` is the coder's step: it takes a 16-bit probability of 1 and returns the bit. */
 export class Levels {
@@ -35,12 +42,12 @@ export class Levels {
     const dot = w[first] * s0 + w[first + 1] * s1 + w[first + 2] * s2 + w[first + 3] * s3 + w[first + 4] * s4;
     const mixed = SQUASH[dot < -134119424 ? 1 : dot >= 134119424 ? 4095 : (dot + 134250496) >> 16];
     const bit = this.coder.code(mixed << 4, value);
-    const error = ((bit << 12) - mixed) * 6;
-    w[first]     += (s0 * error + 512) >> 10;
-    w[first + 1] += (s1 * error + 512) >> 10;
-    w[first + 2] += (s2 * error + 512) >> 10;
-    w[first + 3] += (s3 * error + 512) >> 10;
-    w[first + 4] += (s4 * error + 512) >> 10;
+    const error = (bit << 12) - mixed;
+    w[first]     += (s0 * error + 4096) >> 13;
+    w[first + 1] += (s1 * error + 4096) >> 13;
+    w[first + 2] += (s2 * error + 4096) >> 13;
+    w[first + 3] += (s3 * error + 4096) >> 13;
+    w[first + 4] += (s4 * error + 4096) >> 13;
     const tgt = bit ? 65535 : 0;
     let n = v0 & 255; pn[k0] = (((v0 & -65536) + Math.imul(tgt - (v0 >>> 16), RATE[n])) & -65536) | (n < 250 ? n + 1 : 250);
     n = v1 & 255;     pn[k1] = (((v1 & -65536) + Math.imul(tgt - (v1 >>> 16), RATE[n])) & -65536) | (n < 250 ? n + 1 : 250);
@@ -70,16 +77,26 @@ export class Levels {
     return negative ? -result : result;
   }
 
-  /** Codes `rows` x `columns` levels in place. `kind` keeps the statistics of different sorts of tensor apart. */
-  table(levels, rows, columns, kind) {
+  /**
+   * Codes `rows` x `columns` levels in place. `kind` keeps the statistics of different sorts of tensor apart.
+   * When per-row/column step levels (`rSteps`, `cSteps`) are supplied, rows are coded in sorted step order and the
+   * known step pair feeds context 4.
+   */
+  table(levels, rows, columns, kind, rSteps = null, cSteps = null) {
     this.set = kind;
     const { at } = this, above = new Int32Array(columns), column = new Int32Array(columns);
+    const useRC = Boolean(rSteps && cSteps && rSteps.length === rows && cSteps.length === columns);
+    const rowOrder = useRC ? orderBySteps(rSteps, rows) : null;
+    const cQ = useRC ? Uint8Array.from(cSteps, (v) => Math.max(0, Math.min(15, (v + 16) >> 1))) : null;
     const kindOff = (kind & 7) << 7;
     let overall = 256, previous = -1;
-    for (let r = 0, k = 0; r < rows; r++) {
+    for (let ri = 0; ri < rows; ri++) {
+      const r = rowOrder ? rowOrder[ri] : ri, rowBase = r * columns;
+      const rBase = useRC ? 512 + (Math.max(0, Math.min(31, (rSteps[r] + 64) >> 2)) << 4) : 0;
       let row = previous < 0 ? overall : previous, one = 0, two = 0, prev2 = 0;
-      const firstRow = r === 0, colShift = r < 8 ? 3 : r < 32 ? 4 : 5;
-      for (let c = 0; c < columns; c++, k++) {
+      const firstRow = ri === 0, colShift = ri < 8 ? 3 : ri < 32 ? 4 : 5;
+      for (let c = 0; c < columns; c++) {
+        const k = rowBase + c;
         const col = firstRow ? overall : column[c], up = above[c];
         const expected = ((row * col) / (overall + 1)) >>> 0;
         const ev = (expected + 4) << 1, et = 31 - Math.clz32(ev), bExp3 = ((et - 3) << 3) | ((ev >> (et - 3)) & 7);
@@ -90,13 +107,13 @@ export class Levels {
         at[2] = prev2 | (up & 15);
         const s3 = one + two + up;
         at[3] = (((bExp3 >> 2) << 4) + (s3 < 15 ? s3 : 15)) & 1023;
-        at[4] = (bRow3 + kindOff) & 1023;
+        at[4] = useRC ? rBase + cQ[c] : (bRow3 + kindOff) & 1023;
         const value = this.level(levels[k]);
         levels[k] = value;
         const mag = value < 0 ? -value : value, size = mag < 4095 ? mag : 4095, scaled = size << 8;
         two = one; one = size; above[c] = size;
         prev2 = ((size < 7 ? size : 7) << 7) | ((prev2 >> 3) & 112);
-        row += (scaled - row) >> 5;
+        row += (scaled - row) >> (c < 8 ? 3 : c < 32 ? 4 : 5);
         column[c] = firstRow ? (col * 3 + scaled) >> 2 : col + ((scaled - col) >> colShift);
         overall += (scaled - overall) >> 10;
       }
@@ -237,7 +254,7 @@ function getWasmModule() {
       get(low); get(mid); i32c(1); emit(OP.i32_add); get(bit); emit(OP.select); set(low);
       renorm(low, high, x, pos, pBytes, cond);
     };
-    return { c, emit, i32c, i64c, get, set, tee, ld32, ld16s, ld16u, st32, st64, st16, renorm, pnStore, squashAndCode };
+    return { c, emit, i32c, i64c, get, set, tee, ld32, ld16s, ld16u, ld8u, st32, st64, st16, renorm, pnStore, squashAndCode };
   };
 
   // Function 1: cold helper for bins >= 2 (called only when |level| >= 2, keeping the hot loop compact).
@@ -289,9 +306,9 @@ function getWasmModule() {
 
       squashAndCode(dot, mixed, low, high, x, pos, pBytes, mid, bit, cond);
 
-      get(bit); i32c(12); emit(OP.i32_shl); get(mixed); emit(OP.i32_sub); i32c(6); emit(OP.i32_mul); set(err);
+      get(bit); i32c(12); emit(OP.i32_shl); get(mixed); emit(OP.i32_sub); set(err);
       for (const [off, s] of [[0, s0], [4, s1], [8, s2], [12, s3], [16, s4]]) {
-        get(wPtr); get(wPtr); ld32(off); get(s); get(err); emit(OP.i32_mul); i32c(512); emit(OP.i32_add); i32c(10); emit(OP.i32_shr_s, OP.i32_add); st32(off);
+        get(wPtr); get(wPtr); ld32(off); get(s); get(err); emit(OP.i32_mul); i32c(4096); emit(OP.i32_add); i32c(13); emit(OP.i32_shr_s, OP.i32_add); st32(off);
       }
       i32c(65535); i32c(0); get(bit); emit(OP.select); set(tgt);
       pnStore(k0, 0, v0, tgt, n); pnStore(k1, 0, v1, tgt, n); pnStore(k2, 0, v2, tgt, n); pnStore(k3, 0, v3, tgt, n); pnStore(k4, 0, v4, tgt, n);
@@ -332,16 +349,16 @@ function getWasmModule() {
     coldBody = [...uleb(ld.length + e.c.length), ...ld, ...e.c];
   }
 
-  // Function 0: table(levelsPtr, rows, columns, kind, bytesPtr, colAbovePtr)
+  // Function 0: table(levelsPtr, rows, columns, kind, bytesPtr, colAbovePtr, rowOrderPtr, rBasePtr, cQPtr)
   let mainBody;
   {
     const e = emitter();
-    const { emit, i32c, i64c, get, set, tee, ld32, ld16s, st32, st64, st16, renorm, pnStore, squashAndCode } = e;
-    const pLevels = 0, pRows = 1, pCols = 2, pKind = 3, pBytes = 4, pCa = 5;
-    let nl = 6; const L = () => nl++;
+    const { emit, i32c, i64c, get, set, tee, ld32, ld16s, ld8u, st32, st64, st16, renorm, pnStore, squashAndCode } = e;
+    const pLevels = 0, pRows = 1, pCols = 2, pKind = 3, pBytes = 4, pCa = 5, pRowOrder = 6, pRBase = 7, pCQ = 8;
+    let nl = 9; const L = () => nl++;
     const low = L(), high = L(), x = L(), pos = L();
-    const overall = L(), prev = L(), kindOff = L(), wBase = L();
-    const r = L(), colIdx = L(), kPtr = L(), row = L(), one = L(), two = L(), prev2 = L(), colShift = L(), firstRow = L();
+    const overall = L(), prev = L(), kindOff = L(), wBase = L(), rowStride = L();
+    const r = L(), colIdx = L(), kPtr = L(), row = L(), one = L(), two = L(), prev2 = L(), colShift = L(), firstRow = L(), rBase = L();
     const col = L(), up = L(), expected = L(), bExp3 = L(), bRow3 = L(), bCol1 = L(), tmp = L(), tmp2 = L(), caPtr = L();
     const c0 = L(), c1 = L(), c2 = L(), c3 = L(), c4 = L();
     const v0 = L(), v1 = L(), v2 = L(), v3 = L(), v4 = L();
@@ -349,7 +366,7 @@ function getWasmModule() {
     const w00 = L(), w01 = L(), w02 = L(), w03 = L(), w04 = L();
     const mixed = L(), mid = L(), bit = L(), err = L(), tgt = L(), n = L(), cond = L();
     const size = L(), neg = L(), result = L(), scaled = L();
-    const numI32 = nl - 6, dot = nl++;
+    const numI32 = nl - 9, dot = nl++;
 
     const hotBit = (baseOff, useRegW) => {
       if (useRegW) {
@@ -367,14 +384,14 @@ function getWasmModule() {
       }
       emit(OP.i64_add); set(dot);
       squashAndCode(dot, mixed, low, high, x, pos, pBytes, mid, bit, cond);
-      get(bit); i32c(12); emit(OP.i32_shl); get(mixed); emit(OP.i32_sub); i32c(6); emit(OP.i32_mul); set(err);
+      get(bit); i32c(12); emit(OP.i32_shl); get(mixed); emit(OP.i32_sub); set(err);
       if (useRegW) {
         for (const [w, s] of [[w00, s0], [w01, s1], [w02, s2], [w03, s3], [w04, s4]]) {
-          get(w); get(s); get(err); emit(OP.i32_mul); i32c(512); emit(OP.i32_add); i32c(10); emit(OP.i32_shr_s, OP.i32_add); set(w);
+          get(w); get(s); get(err); emit(OP.i32_mul); i32c(4096); emit(OP.i32_add); i32c(13); emit(OP.i32_shr_s, OP.i32_add); set(w);
         }
       } else {
         for (const [off, s] of [[20, s0], [24, s1], [28, s2], [32, s3], [36, s4]]) {
-          get(wBase); get(wBase); ld32(off); get(s); get(err); emit(OP.i32_mul); i32c(512); emit(OP.i32_add); i32c(10); emit(OP.i32_shr_s, OP.i32_add); st32(off);
+          get(wBase); get(wBase); ld32(off); get(s); get(err); emit(OP.i32_mul); i32c(4096); emit(OP.i32_add); i32c(13); emit(OP.i32_shr_s, OP.i32_add); st32(off);
         }
       }
       i32c(65535); i32c(0); get(bit); emit(OP.select); set(tgt);
@@ -389,6 +406,7 @@ function getWasmModule() {
     i32c(OFF_STATE); ld32(8); set(x); i32c(OFF_STATE); ld32(12); set(pos);
     get(pKind); i32c(7); emit(OP.i32_and); i32c(7); emit(OP.i32_shl); set(kindOff);
     get(pKind); i32c(960); emit(OP.i32_mul); i32c(OFF_W); emit(OP.i32_add); set(wBase);
+    get(pCols); i32c(1); emit(OP.i32_shl); set(rowStride);
     get(wBase); ld32(0); set(w00); get(wBase); ld32(4); set(w01); get(wBase); ld32(8); set(w02); get(wBase); ld32(12); set(w03); get(wBase); ld32(16); set(w04);
 
     // Zero interleaved [above, column] buffer.
@@ -403,6 +421,12 @@ function getWasmModule() {
     i32c(256); set(overall); i32c(-1); set(prev); get(pLevels); set(kPtr); i32c(0); set(r);
     emit(OP.block, 0x40, OP.loop, 0x40);
       get(r); get(pRows); emit(OP.i32_ge_s, OP.br_if, 1);
+      get(pRowOrder);
+      emit(OP.if_, 0x40);
+        // Write this sorted row directly into its original row slot, and load its precomputed step base.
+        get(pLevels); get(pRowOrder); get(r); i32c(2); emit(OP.i32_shl, OP.i32_add); ld32(0); get(rowStride); emit(OP.i32_mul, OP.i32_add); set(kPtr);
+        get(pRBase); get(r); i32c(2); emit(OP.i32_shl, OP.i32_add); ld32(0); set(rBase);
+      emit(OP.end);
       get(overall); get(prev); get(prev); i32c(0); emit(OP.i32_lt_s, OP.select); set(row);
       i32c(0); set(one); i32c(0); set(two); i32c(0); set(prev2);
       i32c(3); i32c(4); i32c(5); get(r); i32c(32); emit(OP.i32_lt_s, OP.select); get(r); i32c(8); emit(OP.i32_lt_s, OP.select); set(colShift);
@@ -435,8 +459,13 @@ function getWasmModule() {
         get(prev2); get(up); i32c(15); emit(OP.i32_and, OP.i32_or); i32c(3); emit(OP.i32_shl); tee(c2);
         ld32(OFF_PN + 2 * hotStride); tee(v2); i32c(20); emit(OP.i32_shr_u); i32c(1); emit(OP.i32_shl); ld16s(OFF_STRETCH); set(s2);
 
-        get(bRow3); get(kindOff); emit(OP.i32_add); i32c(1023); emit(OP.i32_and); i32c(3); emit(OP.i32_shl); tee(c4);
-        ld32(OFF_PN + 4 * hotStride); tee(v4); i32c(20); emit(OP.i32_shr_u); i32c(1); emit(OP.i32_shl); ld16s(OFF_STRETCH); set(s4);
+        get(pRowOrder);
+        emit(OP.if_, 0x40);
+          get(rBase); get(pCQ); get(colIdx); emit(OP.i32_add); ld8u(0); emit(OP.i32_add); i32c(3); emit(OP.i32_shl); set(c4);
+        emit(OP.else_);
+          get(bRow3); get(kindOff); emit(OP.i32_add); i32c(1023); emit(OP.i32_and); i32c(3); emit(OP.i32_shl); set(c4);
+        emit(OP.end);
+        get(c4); ld32(OFF_PN + 4 * hotStride); tee(v4); i32c(20); emit(OP.i32_shr_u); i32c(1); emit(OP.i32_shl); ld16s(OFF_STRETCH); set(s4);
 
         get(expected); i32c(4); emit(OP.i32_add); i32c(1); emit(OP.i32_shl); tee(tmp2);
         i32c(28); get(tmp2); emit(OP.i32_clz, OP.i32_sub); tee(tmp);
@@ -495,7 +524,10 @@ function getWasmModule() {
         get(size); i32c(7); get(size); i32c(7); emit(OP.i32_lt_s, OP.select); i32c(7); emit(OP.i32_shl);
         get(prev2); i32c(3); emit(OP.i32_shr_u); i32c(112); emit(OP.i32_and, OP.i32_or); set(prev2);
         get(caPtr); get(size); st32(0);
-        get(row); get(scaled); get(row); emit(OP.i32_sub); i32c(5); emit(OP.i32_shr_s, OP.i32_add); set(row);
+        // Fast row warmup (c < 8 ? 3 : c < 32 ? 4 : 5), matching column warmup.
+        get(row); get(scaled); get(row); emit(OP.i32_sub);
+        i32c(3); i32c(4); i32c(5); get(colIdx); i32c(32); emit(OP.i32_lt_s, OP.select); get(colIdx); i32c(8); emit(OP.i32_lt_s, OP.select);
+        emit(OP.i32_shr_s, OP.i32_add); set(row);
         get(firstRow);
         emit(OP.if_, 0x40);
           get(caPtr); get(col); i32c(3); emit(OP.i32_mul); get(scaled); emit(OP.i32_add); i32c(2); emit(OP.i32_shr_s); st32(4);
@@ -523,7 +555,7 @@ function getWasmModule() {
     mainBody = [...uleb(ld.length + e.c.length), ...ld, ...e.c];
   }
 
-  const typeSec = sec(1, [2, 0x60, 6, I32, I32, I32, I32, I32, I32, 0, 0x60, 7, I32, I32, I32, I32, I32, I32, I32, 1, I32]);
+  const typeSec = sec(1, [2, 0x60, 9, I32, I32, I32, I32, I32, I32, I32, I32, I32, 0, 0x60, 7, I32, I32, I32, I32, I32, I32, I32, 1, I32]);
   const importSec = sec(2, [1, ...str('e'), ...str('m'), 0x02, 0x00, ...uleb(17)]);
   const funcSec = sec(3, [2, 0, 1]);
   const exportSec = sec(7, [1, ...str('t'), 0x00, 0]);
@@ -534,6 +566,13 @@ function getWasmModule() {
   } catch {
     return (wasmModule = false);
   }
+}
+
+function stepPair(result, name, rows, cols) {
+  if (!name.endsWith('.weight')) return null;
+  const base = name.slice(0, -7);
+  const r = result[`${base}.r`]?.levels, c = result[`${base}.c`]?.levels;
+  return r && c && r.length === rows && c.length === cols ? [r, c] : null;
 }
 
 /**
@@ -575,22 +614,27 @@ export async function unpackLevels(source) {
     for (const [name, shape, kind, end, ...rest] of list) {
       await need(start + end);
       decoder.bytes = bytes;
-      const count = shape.reduce((a, b) => a * b, 1);
-      result[name] = { shape, rest, levels: model.table(new Int16Array(count), shape[0], count / shape[0], kind) };
+      const count = shape.reduce((a, b) => a * b, 1), rows = shape[0], cols = rows ? count / rows : 0;
+      const rc = stepPair(result, name, rows, cols);
+      result[name] = { shape, rest, levels: model.table(new Int16Array(count), rows, cols, kind, rc?.[0], rc?.[1]) };
     }
     return result;
   }
 
-  let totalEnd = 0, maxCount = 0, maxCols = 0;
+  let totalEnd = 0, maxCount = 0, maxRows = 0, maxCols = 0;
   for (const [, shape, , end] of list) {
     if (end > totalEnd) totalEnd = end;
     const count = shape.reduce((a, b) => a * b, 1);
     if (count > maxCount) maxCount = count;
-    const cols = shape[0] ? count / shape[0] : 0;
+    const rows = shape[0], cols = rows ? count / rows : 0;
+    if (rows > maxRows) maxRows = rows;
     if (cols > maxCols) maxCols = cols;
   }
   const caOff = OFF_HEAP;
-  const bytesOff = (caOff + maxCols * 8 + 15) & ~15;
+  const rowOrderOff = (caOff + maxCols * 8 + 15) & ~15;
+  const rBaseOff = (rowOrderOff + maxRows * 4 + 15) & ~15;
+  const cQOff = (rBaseOff + maxRows * 4 + 15) & ~15;
+  const bytesOff = (cQOff + maxCols + 15) & ~15;
   const bytesCap = Math.max(have, start + totalEnd, start + 4) + 32;
   const levelsOff = (bytesOff + bytesCap + 15) & ~15;
   const pages = Math.max(17, Math.ceil((levelsOff + maxCount * 2 + 64) / 65536));
@@ -629,10 +673,25 @@ export async function unpackLevels(source) {
   state[2] = new DataView(buf, bytesOff + start, 4).getUint32(0);
   state[3] = start + 4;
 
+  const rowOrderView = new Int32Array(buf, rowOrderOff, maxRows);
+  const rBaseView = new Int32Array(buf, rBaseOff, maxRows);
+  const cQView = new Uint8Array(buf, cQOff, maxCols);
+
   for (const [name, shape, kind, end, ...rest] of list) {
     await need(start + end);
-    const count = shape.reduce((a, b) => a * b, 1);
-    if (count > 0) decodeTable(levelsOff, shape[0], count / shape[0], kind, bytesOff, caOff);
+    const count = shape.reduce((a, b) => a * b, 1), rows = shape[0], cols = rows ? count / rows : 0;
+    if (count > 0) {
+      const rc = stepPair(result, name, rows, cols);
+      if (rc) {
+        const [rSteps, cSteps] = rc, order = orderBySteps(rSteps, rows);
+        rowOrderView.set(order);
+        for (let ri = 0; ri < rows; ri++) rBaseView[ri] = 512 + (Math.max(0, Math.min(31, (rSteps[order[ri]] + 64) >> 2)) << 4);
+        for (let c = 0; c < cols; c++) cQView[c] = Math.max(0, Math.min(15, (cSteps[c] + 16) >> 1));
+        decodeTable(levelsOff, rows, cols, kind, bytesOff, caOff, rowOrderOff, rBaseOff, cQOff);
+      } else {
+        decodeTable(levelsOff, rows, cols, kind, bytesOff, caOff, 0, 0, 0);
+      }
+    }
     result[name] = { shape, rest, levels: new Int16Array(buf, levelsOff, count).slice() };
   }
   return result;
