@@ -1,0 +1,10 @@
+wordsync.bin is VidCore WordSync, which is based on CavaAlign v1, copyright (C) 2026 Cava Reader.
+https://huggingface.co/cava-reader/cavaalign-v1
+
+Modified December 2026: pruned, rounded and packed for the web.
+
+VidCore WordSync is free software: you can redistribute it and/or modify it under the terms of the GNU Affero
+General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your
+option) any later version. It comes with no warranty. See WORDSYNC-LICENSE.
+
+Source: the scripts and network that wordsync.bin is made from are not published yet. A link will be added here.

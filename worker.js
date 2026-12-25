@@ -1,7 +1,7 @@
 // Separates a song in chunks, streaming the finished audio back.
 import { stft, istft } from './dsp.js';
 import { createEngine, KERNEL_NAMES, kernelName } from './engine.js';
-import { loadWeights } from './weights.js';
+import { SEPARATOR, loadWeights } from './weights.js';
 
 // 176 frames is 4 s. Others are for memory experiments.
 let FRAMES, CHUNK, OVERLAP, STEP;
@@ -30,7 +30,7 @@ async function load() {
   const tuneCache = self.caches ? await caches.open('stemsplit-tune') : null;
   const cachedTile = tuneCache ? await (await tuneCache.match(tuneUrl))?.text() : null;
   problem = 'The model couldn’t be downloaded.';
-  const { weights, tensors } = await loadWeights();
+  const { weights, tensors } = await loadWeights(SEPARATOR);
   problem = CHIP;
   engine = await createEngine(adapter, FRAMES, weights, tensors, profiling ? 'profile' : false, cachedTile || null);
   if (tuneCache && !cachedTile && engine.tileConfig) {
