@@ -1,10 +1,14 @@
 // Finds when each word of line-synced lyrics is sung, from the probability of each letter over time.
-// One Viterbi pass over the song, in which a line may only start near its timestamp. Port of VidCore's WordAligner.swift.
+// One Viterbi pass over the song, in which a line may only start near its timestamp, if it has one. Port of VidCore's WordAligner.swift.
 
 const EARLY = 2, LATE = 2.5; // seconds a line may start before or after its timestamp
 const TAIL = 1.5; // seconds a line may run past the next one's timestamp
 const PRIOR = 3; // cost of each second between a line's timestamp and its start
-const SKIP = 5; // cost of each frame between words that is neither silent nor in the lyrics
+// Cost of each frame between words that is neither silent nor in the lyrics. Free between lines without timestamps, which
+// often leave out repeats: the lines around one would stretch over it.
+const SKIP = 5;
+const FIT = -2.6; // mean score of the words below which lyrics without timestamps are taken for another song's
+const LARGEST = 1e8; // frames x letters that lyrics without timestamps may take, at two bytes each
 const FLOOR = -12; // log-probabilities are raised to this, so one bad frame cannot rule out a path
 const STRETCH = 2, SLACK = 2; // a line lasts at most SLACK seconds + STRETCH x its length at the song's median pace
 const HUSH = 0.5; // cost of each quiet frame inside a word, which would otherwise stretch over the breath after a phrase
@@ -46,8 +50,8 @@ function correct(lines, found) {
 }
 
 /**
- * `lines` are [{ time, words }] in order, each word a list of letter ids and neither ever empty. `frames` is the length of
- * the whole song. Audio can be added as it arrives, and `settled` returns the lines that no later audio can change.
+ * `lines` are [{ time, words }] in order, each word a list of letter ids and neither ever empty. Every time is null if the
+ * lyrics have none. `frames` is the length of the whole song. Audio can be added as it arrives, and `settled` returns the lines that no later audio can change.
  */
 export function createAligner(lines, frames, classes) {
   const tokens = [], wordOf = [], lineOf = [], startsLine = [], lineEnds = [];
@@ -64,15 +68,17 @@ export function createAligner(lines, frames, classes) {
     });
     lineEnds.push(2 * tokens.length); // the state after the line's last letter
   });
-  const count = tokens.length, states = 2 * count + 1;
-  const { first, last } = limits(lines, lineOf, startsLine, frames);
+  const count = tokens.length, states = 2 * count + 1, timed = lines[0].time !== null;
+  if (!timed && frames * count > LARGEST) throw new Error('The song is too long for lyrics without timestamps');
+  const { first, last } = timed ? limits(lines, lineOf, startsLine, frames)
+    : { first: tokens.map(() => 0), last: tokens.map(() => frames) };
   const expiry = first.map((_, i) => i).sort((a, b) => last[a] - last[b]);
 
   // Even states are the gaps around the letters; 2k + 1 is letter k.
   const score = new Float32Array(states).fill(IMPOSSIBLE);
   score[0] = 0;
   // Only the states a finished path could be in are visited and stored.
-  let steps = new Uint8Array(65536), used = 0;
+  let steps = new Uint8Array(timed ? 65536 : frames * states), used = 0;
   const rowStart = [], rowLow = [], values = [], hushed = [], pieces = [];
   let expired = 0, opened = 0, low = 0, time = 0;
 
@@ -139,6 +145,7 @@ export function createAligner(lines, frames, classes) {
         for (const value of row) if (value > loudest) loudest = value;
         const hush = quiet[time - begin] ? HUSH : 0;
         const silence = Math.max(FLOOR, row[BLANK]), other = Math.max(silence, Math.fround(loudest - SKIP));
+        const betweenLines = timed ? other : loudest;
 
         if (used + high - low + 1 > steps.length) {
           const larger = new Uint8Array(steps.length * 2 + states);
@@ -158,7 +165,7 @@ export function createAligner(lines, frames, classes) {
             }
             let one = time === 0 && token === 0 ? 0 : score[state - 1];
             let two = token > 0 && tokens[token] !== tokens[token - 1] ? score[state - 2] : IMPOSSIBLE;
-            if (startsLine[token]) {
+            if (timed && startsLine[token]) {
               const cost = PRIOR * Math.abs(time - lines[lineOf[token]].time / FRAME) * FRAME;
               one = Math.fround(one - cost);
               two = Math.fround(two - cost);
@@ -169,7 +176,8 @@ export function createAligner(lines, frames, classes) {
           } else {
             if (state > 0 && score[state - 1] > best) { best = score[state - 1]; move = 1; }
             const next = state >> 1;
-            emission = next === 0 || next === count || wordOf[next] !== wordOf[next - 1] ? other
+            emission = next === 0 || next === count || startsLine[next] ? betweenLines
+              : wordOf[next] !== wordOf[next - 1] ? other
               : Math.fround(silence - hush);
           }
           score[state] = best + emission;
@@ -181,16 +189,18 @@ export function createAligner(lines, frames, classes) {
       return true;
     },
 
-    /** Every line, once all the audio is in. Null if the lyrics cannot fit it. */
+    /** Every line, once all the audio is in. Null if the lyrics cannot fit it, or do not seem to be the song's. */
     finish() {
       if (time !== frames) return null;
       const state = score[states - 1] >= score[states - 2] ? states - 1 : states - 2;
-      return score[state] > IMPOSSIBLE / 2 ? trace(state, time, lines.length) : null;
+      if (score[state] <= IMPOSSIBLE / 2) return null;
+      const found = trace(state, time, lines.length), words = found.flat();
+      return timed || words.reduce((sum, word) => sum + word.score, 0) >= FIT * words.length ? found : null;
     },
 
     /** Every line again, if the timestamps turn out to be early or late as a whole. Otherwise null. */
     corrected(found) {
-      const moved = correct(lines, found);
+      const moved = timed && correct(lines, found);
       if (!moved) return null;
       const again = createAligner(moved, frames, classes);
       return pieces.every(([probabilities, quiet]) => again.add(probabilities, quiet)) ? again.finish() : null;

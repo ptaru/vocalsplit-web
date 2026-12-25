@@ -83,7 +83,7 @@ async function start({ length, lines }) {
       const corrected = aligner.corrected(all);
       if (corrected) postMessage({ type: 'lines', first: 0, lines: corrected });
       else show(all);
-    } else show(aligner.settled());
+    } else if (lines[0].time !== null) show(aligner.settled()); // else they could be anywhere until the song is over
   }
 
   return async (input) => {

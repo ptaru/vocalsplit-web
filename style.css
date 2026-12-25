@@ -89,7 +89,7 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;
   padding: 16cqh 16px 72cqh; scrollbar-width: none; }
 #lyrics, #lyrics * { touch-action: pan-y; }
 #lyrics > * { display: block; width: 100%; padding: 8px 0; text-align: left; font-size: 2rem;
-  line-height: 1.25; font-weight: 700; }
+  line-height: 1.25; font-weight: 700; overflow-wrap: break-word; }
 /* text-shadow, as Safari leaves seams with filter: blur. */
 #lyrics > button { opacity: var(--fade); color: #fff0; text-shadow: 0 0 var(--blur) #fff;
   transform: scale(.95); transform-origin: left; transition: opacity .38s ease-in-out,
