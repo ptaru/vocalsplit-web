@@ -1,0 +1,3 @@
+# Sent by Cloudflare Pages, and by serve.py. Allows only what the page uses: WebAssembly unpacks the weights.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob: https://lrclib.net; object-src 'none'; base-uri 'none'
