@@ -34,9 +34,9 @@ export function split(text) {
 
 /**
  * `show(line, words)` gets each line's index and its words, [{ text, latin, start, end, letters }]. Lines come in order, and all
- * of them again if the timestamps turn out to be early or late as a whole.
+ * of them again if the timestamps turn out to be early or late as a whole. `measure(speed)` gets seconds of audio aligned a second.
  */
-export function createWordSync(show) {
+export function createWordSync(show, measure = () => {}) {
   let worker = null, run = 0;
 
   function stop() {
@@ -80,6 +80,8 @@ export function createWordSync(show) {
             const { index, words } = wanted[data.first + i];
             show(index, words.map(({ text, latin }, k) => ({ text, latin, ...times[k] })));
           });
+        } else if (data.type === 'speed') {
+          measure(data.speed);
         } else {
           // Line sync stays wherever there are no words.
           if (data.type === 'error') console.warn('Word sync stopped:', data.detail);

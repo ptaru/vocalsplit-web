@@ -60,7 +60,7 @@ async function start({ length, lines }) {
   const letters = await createLetters();
   const aligner = createAligner(lines, frames, CLASSES), isQuiet = createQuiet();
   const audio = new Float32Array(WINDOW); // from the start of the next window
-  let filled = 0, received = 0, window = 0, shown = 0, waiting = [];
+  let filled = 0, received = 0, window = 0, shown = 0, busy = 0, waiting = [];
 
   const show = (all) => {
     if (all.length > shown) postMessage({ type: 'lines', first: shown, lines: all.slice(shown) });
@@ -87,6 +87,7 @@ async function start({ length, lines }) {
   }
 
   return async (input) => {
+    const began = performance.now(), before = window;
     received += input.length;
     waiting = waiting.concat(resampler.add(input));
     while (waiting.length && !aligner.done) {
@@ -96,6 +97,10 @@ async function start({ length, lines }) {
       if (filled === WINDOW) await run();
     }
     while (received >= length && !aligner.done) await run();
+    busy += (performance.now() - began) / 1000;
+    // Audio aligned for each second of work, without the waits for vocals.
+    const covered = Math.min(length / 44100, (window * STEP + CONTEXT * 320) / 16000);
+    if (window > before) postMessage({ type: 'speed', speed: covered / busy });
     if (aligner.done) postMessage({ type: 'done' });
   };
 }

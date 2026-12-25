@@ -96,10 +96,15 @@ const renderGuide = () => {
 
 const lyrics = createLyrics($('lyrics'), { seek });
 
-const wordSync = createWordSync((line, words) => lyrics.time(line, words));
+let wordSpeed = 0; // times real time; 0 until known
+const wordSync = createWordSync((line, words) => lyrics.time(line, words), (speed) => {
+  wordSpeed = speed;
+  render();
+});
 let heard = null; // segments given to word sync; null while it is off
 async function syncWords(lines) {
   heard = null;
+  wordSpeed = 0;
   wordSync.stop();
   if (!lines?.length || lines[0].time === null || !player.loaded) return;
   const current = generation;
@@ -206,7 +211,7 @@ function render() {
   $('status').textContent = error ? `Karaoke unavailable: ${error}`
     : loading ? (example ? 'Loading the example…' : 'Decoding…')
     : !player.loaded ? note()
-    : status;
+    : status + (wordSpeed ? ` · word sync ${wordSpeed.toFixed(wordSpeed < 10 ? 1 : 0)}×` : '');
   $('credit').hidden = !example || loading || !!error;
   // Beside an error, "what?" would seem to be about it.
   const link = $('about').firstElementChild, words = error ? 'how it works' : 'what?';
