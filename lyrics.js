@@ -54,7 +54,12 @@ export function createLyrics(element, { seek }) {
   // Words as they are sung, or dots during a break.
   function fill(time) {
     const row = rows[active];
-    for (const { element, word } of lines[active]?.spans ?? []) element.style.setProperty('--sung', sung(word, time));
+    // The line before stays lit until its last word is over, as singers can begin the next one early.
+    const isOver = !(lines[active - 1]?.words?.at(-1).end > time);
+    if (active > 0) rows[active - 1].classList.toggle('current', !isOver);
+    for (const { element, word } of [...(isOver ? [] : lines[active - 1].spans), ...(lines[active]?.spans ?? [])]) {
+      element.style.setProperty('--sung', sung(word, time));
+    }
     if (!row?.classList.contains('gap') || !lines[active + 1]) return;
     const progress = (time - lines[active].at) / (lines[active + 1].at - lines[active].at);
     [...row.children].forEach((dot, i) => {
@@ -90,12 +95,12 @@ export function createLyrics(element, { seek }) {
 
   // A line shows from its timestamp, but not before the last one's words are over, nor after its own first word.
   function place() {
-    let over = 0, last = 0;
-    for (const line of lines) {
-      const at = Math.min(Math.max(line.time, over), line.words?.[0].start ?? Infinity);
-      line.at = last = Math.max(last, at);
+    let over = 0, next = Infinity;
+    lines.forEach((line) => {
+      line.at = Math.max(line.time, over);
       over = line.words?.at(-1).end ?? 0;
-    }
+    });
+    for (const line of [...lines].reverse()) line.at = next = Math.min(next, line.at, line.words?.[0].start ?? Infinity);
   }
 
   function follow(behavior) {
@@ -117,7 +122,8 @@ export function createLyrics(element, { seek }) {
       element.classList.toggle('plain', !timed);
       lines = lines.map((line) => ({ ...line, at: line.time }));
       added = lines.length - (next?.length ?? 0);
-      rows = lines.map(({ time, text }) => {
+      rows = lines.map((line) => {
+        const { text } = line;
         const row = document.createElement(timed ? 'button' : 'div');
         if (timed && !text) {
           // Always takes up its space, so lines do not jump.
@@ -133,7 +139,7 @@ export function createLyrics(element, { seek }) {
         }
         if (timed) row.onclick = () => {
           resume();
-          seek(time);
+          seek(line.at);
         };
         return row;
       });
@@ -148,7 +154,7 @@ export function createLyrics(element, { seek }) {
       let next = -1;
       while (next + 1 < lines.length && lines[next + 1].at <= time) next++;
       if (next === active) return fill(time);
-      rows[active]?.classList.remove('current');
+      for (const row of [rows[active - 1], rows[active]]) row?.classList.remove('current');
       rows[next]?.classList.add('current');
       active = next;
       focus();
