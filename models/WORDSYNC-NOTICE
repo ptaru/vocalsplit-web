@@ -1,7 +1,16 @@
 wordsync.bin is VidCore WordSync, which is based on CavaAlign v1, copyright (C) 2026 Cava Reader.
 https://huggingface.co/cava-reader/cavaalign-v1
 
-Modified December 2026: pruned, rounded and packed for the web.
+Modified December 2026, from 16 MB to about 1 MB, without retraining:
+
+- Rebuilt from the published 8-bit ONNX file as a network that gives the same letter probabilities.
+- Pruned from 14.6 to 6.8 million weights: one of its eight layers is gone, and the feed-forward blocks of the others keep
+  15% of their channels. The weights after those channels were refitted to make up for the rest.
+- The large weights rounded again, to a little over one bit each on average. Every layer and channel has its own step,
+  coarser where the words' timing depends on it less, and rounding errors are passed on to weights not yet rounded.
+- Rearranged to run on WebGPU, and packed in a compressed format of our own.
+
+What it takes in and gives out is unchanged: 16 kHz vocals, and the probability of each letter every 20 ms.
 
 VidCore WordSync is free software: you can redistribute it and/or modify it under the terms of the GNU Affero
 General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your
