@@ -152,6 +152,9 @@ export function createPlayer({ update, ended }) {
     // Whether sound is allowed.
     get allowed() { return context?.state === 'running'; },
     get loaded() { return mix !== null; },
+    get length() { return mix?.length ?? 0; }, // samples
+    // The separated vocals so far, as [{ start, buffer }].
+    get segments() { return segments; },
     get time() { return now(); },
 
     // Rejects if another song was opened meanwhile.

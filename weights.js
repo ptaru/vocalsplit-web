@@ -1,22 +1,28 @@
-// The separator's weights: downloaded packed, unpacked while they arrive, and kept unpacked for later visits.
+// The networks' weights: downloaded packed, unpacked while they arrive, and kept unpacked for later visits.
 import { unpackLevels } from './unpack.js';
 
+const CACHE = 'stemsplit-weights';
 // The hash changes with the file, so a saved copy is never used with a different one.
-const FILE = './models/separator.bin?v=635aa2e451a4708a', CACHE = 'stemsplit-weights';
+export const SEPARATOR = './models/separator.bin?v=635aa2e451a4708a';
+export const WORDSYNC = './models/wordsync.bin?v=cc15d3b9d7428653';
 
 /** Returns { weights, tensors }: FP16 values as the shaders read them, and { name: [byte offset, count] }. */
-export async function loadWeights() {
-  const key = new URL(`${FILE}&unpacked`, import.meta.url);
+export async function loadWeights(file) {
+  const key = new URL(`${file}&unpacked`, import.meta.url);
   // Unavailable without a secure context.
   const cache = self.caches ? await caches.open(CACHE) : null;
   const saved = await cache?.match(key);
   if (saved) return read(await saved.arrayBuffer());
-  const response = await fetch(new URL(FILE, import.meta.url), { cache: 'no-cache' });
-  if (!response.ok) throw new Error(`separator.bin: HTTP ${response.status}`);
+  const response = await fetch(new URL(file, import.meta.url), { cache: 'no-cache' });
+  if (!response.ok) throw new Error(`${key.pathname}: HTTP ${response.status}`);
   const buffer = write(layOut(await unpackLevels(response.body)));
   if (cache) {
     try {
-      for (const old of await cache.keys()) await cache.delete(old);
+      for (const old of await cache.keys()) {
+        const { pathname } = new URL(old.url);
+        // Older versions of this file, and the format before it.
+        if (pathname === key.pathname || pathname.endsWith('/weights.bin')) await cache.delete(old);
+      }
       await cache.put(key, new Response(buffer));
     } catch (error) {
       console.warn('The unpacked weights could not be saved', error); // Storage may be full.
@@ -53,7 +59,7 @@ function place(tensors, name, values, layout) {
   if (!layout) { tensors[name] = toHalf(values); return; }
   const [outputs, kernel, phases] = layout, row = values.length / outputs, inputs = row / kernel, across = Math.min(inputs, 4);
   for (let phase = 0; phase < phases; phase++) {
-    const tiled = new Float32Array(values.length / phases);
+    const tiled = new Float32Array(Math.ceil(outputs / phases / 4) * 4 * row);
     for (let o = 0; o < outputs / phases; o++) {
       const from = (o * phases + phase) * row, block = (o >> 2) * row * 4;
       for (let i = 0; i < inputs; i++) {

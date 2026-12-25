@@ -7,6 +7,7 @@ import { createGuide } from './guide.js';
 import { findLyrics, parse } from './lrclib.js';
 import { createLyrics } from './lyrics.js';
 import { readTags } from './tags.js';
+import { createWordSync } from './words.js';
 
 const SKIP = 10;
 // Unbreakable spaces keep each sentence whole when they wrap.
@@ -95,6 +96,28 @@ const renderGuide = () => {
 
 const lyrics = createLyrics($('lyrics'), { seek });
 
+const wordSync = createWordSync((line, words) => lyrics.time(line, words));
+let heard = null; // segments given to word sync; null while it is off
+async function syncWords(lines) {
+  heard = null;
+  wordSync.stop();
+  if (!lines?.length || lines[0].time === null || !player.loaded) return;
+  const current = generation;
+  if (await wordSync.start(lines, player.length) && current === generation) {
+    heard = 0;
+    listen();
+  }
+}
+function listen() {
+  const { segments, state } = player;
+  // A GPU that only just keeps up finishes separating first.
+  if (heard === null || (state.speed < 3 && state.ready < state.duration - 0.01)) return;
+  for (; heard < segments.length; heard++) {
+    const { buffer } = segments[heard];
+    wordSync.add(buffer.getChannelData(0), buffer.getChannelData(1));
+  }
+}
+
 function placeArt() {
   const art = $('art');
   const small = document.body.classList.contains('lyrics-shown');
@@ -134,6 +157,7 @@ function setLyrics(lines) {
   lyrics.update(player.time);
   showLyrics();
   if (lines) addSpellings(lines);
+  syncWords(lines);
 }
 
 async function addLyrics() {
@@ -190,6 +214,7 @@ function render() {
   karaoke.refresh();
   renderTime();
   renderGuide();
+  listen();
 }
 
 function frame() {

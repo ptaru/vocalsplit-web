@@ -1,0 +1,175 @@
+// Finds when each word of line-synced lyrics is sung, from the probability of each letter over time.
+// One Viterbi pass over the song, in which a line may only start near its timestamp. Port of VidCore's WordAligner.swift.
+
+const EARLY = 2, LATE = 2.5; // seconds a line may start before or after its timestamp
+const TAIL = 1.5; // seconds a line may run past the next one's timestamp
+const PRIOR = 3; // cost of each second between a line's timestamp and its start
+const SKIP = 5; // cost of each frame between words that is neither silent nor in the lyrics
+const FLOOR = -12; // log-probabilities are raised to this, so one bad frame cannot rule out a path
+const STRETCH = 2, SLACK = 2; // a line lasts at most SLACK seconds + STRETCH x its length at the song's median pace
+const BLANK = 0;
+const IMPOSSIBLE = -1e9;
+export const FRAME = 0.02; // seconds
+
+/**
+ * `lines` are [{ time, words }] in order, each word a list of letter ids and neither ever empty. `frames` is the length of
+ * the whole song. Audio can be added as it arrives, and `settled` returns the lines that no later audio can change.
+ */
+export function createAligner(lines, frames, classes) {
+  const tokens = [], wordOf = [], lineOf = [], startsLine = [], lineEnds = [];
+  let wordCount = 0;
+  lines.forEach(({ words }, line) => {
+    words.forEach((word, position) => {
+      word.forEach((token, letter) => {
+        tokens.push(token);
+        wordOf.push(wordCount);
+        lineOf.push(line);
+        startsLine.push(position === 0 && letter === 0);
+      });
+      wordCount++;
+    });
+    lineEnds.push(2 * tokens.length); // the state after the line's last letter
+  });
+  const count = tokens.length, states = 2 * count + 1;
+  const { first, last } = limits(lines, lineOf, startsLine, frames);
+  const expiry = first.map((_, i) => i).sort((a, b) => last[a] - last[b]);
+
+  // Even states are the gaps around the letters; 2k + 1 is letter k.
+  const score = new Float32Array(states).fill(IMPOSSIBLE);
+  score[0] = 0;
+  // Only the states a finished path could be in are visited and stored.
+  let steps = new Uint8Array(65536), used = 0;
+  const rowStart = [], rowLow = [], values = [];
+  let expired = 0, opened = 0, low = 0, time = 0;
+
+  const step = (state, at) => steps[rowStart[at] + state - rowLow[at]];
+
+  // Follows the path in `state` after frame `end - 1` back to the start.
+  function trace(state, end, lineCount) {
+    const begins = new Array(wordCount).fill(0), ends = begins.slice(), heard = begins.slice(), total = begins.slice();
+    for (let at = end - 1; at >= 0; at--) {
+      if (state % 2) {
+        const token = state >> 1, word = wordOf[token];
+        if (!heard[word]) ends[word] = at + 1;
+        begins[word] = at;
+        heard[word]++;
+        total[word] += Math.max(FLOOR, values[at][tokens[token]]);
+      }
+      state -= step(state, at);
+    }
+    let next = 0;
+    return lines.slice(0, lineCount).map(({ words }) => words.map(() => {
+      const word = { start: begins[next] * FRAME, end: ends[next] * FRAME, score: total[next] / heard[next] };
+      next++;
+      return word;
+    }));
+  }
+
+  return {
+    get done() { return time >= frames; },
+
+    /** Adds frames of `classes` values each. False if the lyrics cannot fit the audio. */
+    add(probabilities) {
+      const begin = time, stop = Math.min(frames, begin + probabilities.length / classes);
+      for (; time < stop; time++) {
+        const previousLow = low;
+        while (expired < count && last[expiry[expired]] <= time) {
+          // A path must be past every letter whose time is up.
+          low = Math.max(low, 2 * expiry[expired] + 2);
+          expired++;
+        }
+        while (opened < count && first[opened] <= time) opened++;
+        const high = Math.min(states - 1, 2 * opened);
+        rowStart.push(used);
+        rowLow.push(low);
+        if (low > high) return false;
+
+        const at = (time - begin) * classes, row = probabilities.slice(at, at + classes);
+        values.push(row);
+        let loudest = FLOOR;
+        for (const value of row) if (value > loudest) loudest = value;
+        const silence = Math.max(FLOOR, row[BLANK]), other = Math.max(silence, Math.fround(loudest - SKIP));
+
+        if (used + high - low + 1 > steps.length) {
+          const larger = new Uint8Array(steps.length * 2 + states);
+          larger.set(steps);
+          steps = larger;
+        }
+        const base = used - low;
+        used += high - low + 1;
+        // Downwards, so the states below still hold the previous frame.
+        for (let state = high; state >= low; state--) {
+          let best = score[state], move = 0, emission;
+          if (state % 2) {
+            const token = state >> 1;
+            if (time < first[token] || time >= last[token]) {
+              score[state] = IMPOSSIBLE;
+              continue;
+            }
+            let one = time === 0 && token === 0 ? 0 : score[state - 1];
+            let two = token > 0 && tokens[token] !== tokens[token - 1] ? score[state - 2] : IMPOSSIBLE;
+            if (startsLine[token]) {
+              const cost = PRIOR * Math.abs(time - lines[lineOf[token]].time / FRAME) * FRAME;
+              one = Math.fround(one - cost);
+              two = Math.fround(two - cost);
+            }
+            if (one > best) { best = one; move = 1; }
+            if (two > best) { best = two; move = 2; }
+            emission = Math.max(FLOOR, row[tokens[token]]);
+          } else {
+            if (state > 0 && score[state - 1] > best) { best = score[state - 1]; move = 1; }
+            const next = state >> 1;
+            emission = next === 0 || next === count || wordOf[next] !== wordOf[next - 1] ? other : silence;
+          }
+          score[state] = best + emission;
+          steps[base + state] = move;
+        }
+        // Only now, as this frame could still be reached from a letter sung until the last one.
+        for (let state = previousLow; state < low; state++) score[state] = IMPOSSIBLE;
+      }
+      return true;
+    },
+
+    /** Every line, once all the audio is in. Null if the lyrics cannot fit it. */
+    finish() {
+      if (time !== frames) return null;
+      const state = score[states - 1] >= score[states - 2] ? states - 1 : states - 2;
+      return score[state] > IMPOSSIBLE / 2 ? trace(state, time, lines.length) : null;
+    },
+
+    /** The first lines, as far as every path that is still possible agrees on them. */
+    settled() {
+      let live = [];
+      for (let state = 0; state < states; state++) if (score[state] > IMPOSSIBLE / 2) live.push(state);
+      let at = time;
+      while (live.length > 1 && at > 0) {
+        at--;
+        live = [...new Set(live.map((state) => state - step(state, at)))];
+      }
+      if (live.length !== 1) return [];
+      const passed = lineEnds.findIndex((end) => end > live[0]);
+      return trace(live[0], at, passed < 0 ? lines.length : passed);
+    },
+  };
+}
+
+// The frames in which each letter may be sung.
+function limits(lines, lineOf, startsLine, frames) {
+  const starts = lines.map(({ time }) => time / FRAME);
+  const ends = starts.map((_, i) => (i + 1 < starts.length ? starts[i + 1] + TAIL / FRAME : frames));
+  if (lines.length > 2) {
+    const lengths = lines.map(({ words }) => words.reduce((sum, word) => sum + word.length, 0));
+    const paces = starts.slice(1).map((next, i) => (next - starts[i]) / lengths[i]).sort((a, b) => a - b);
+    const middle = paces.length >> 1;
+    const pace = paces.length % 2 ? paces[middle] : (paces[middle - 1] + paces[middle]) / 2;
+    ends.forEach((end, i) => { ends[i] = Math.min(end, starts[i] + SLACK / FRAME + STRETCH * pace * lengths[i]); });
+  }
+  const first = [], last = [];
+  lineOf.forEach((line, i) => {
+    const begin = Math.max(0, Math.trunc(starts[line] - EARLY / FRAME), first.at(-1) ?? 0);
+    const end = startsLine[i] ? starts[line] + LATE / FRAME : ends[line];
+    first.push(begin);
+    last.push(Math.max(begin + 3, Math.min(frames, Math.ceil(end) + 1)));
+  });
+  return { first, last };
+}
