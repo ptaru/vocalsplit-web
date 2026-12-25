@@ -1,6 +1,14 @@
 const FOCUS = 0.28; // height of the current line, as a fraction
 const BROWSE = 3000; // ms after scrolling before following again
 
+// How much of a word has been sung, paced by when each letter starts, so a held one holds the fill.
+function sung({ end, letters }, time) {
+  const next = letters.findIndex((start) => start > time), i = (next < 0 ? letters.length : next) - 1;
+  if (i < 0) return 0;
+  const until = next < 0 ? end : letters[next];
+  return (i + Math.min(1, (time - letters[i]) / Math.max(0.02, until - letters[i]))) / letters.length;
+}
+
 export function createLyrics(element, { seek }) {
   let lines = [], rows = [], active = -1, browsedAt = -BROWSE, settle = 0;
   let added = 0; // 1 if a first break was added
@@ -38,10 +46,7 @@ export function createLyrics(element, { seek }) {
   // Words as they are sung, or dots during a break.
   function fill(time) {
     const row = rows[active];
-    for (const { element, start, end } of lines[active]?.sung ?? []) {
-      const progress = time < start ? 0 : Math.min(1, (time - start) / Math.max(0.05, end - start));
-      element.style.setProperty('--sung', progress);
-    }
+    for (const { element, word } of lines[active]?.spans ?? []) element.style.setProperty('--sung', sung(word, time));
     if (!row?.classList.contains('gap') || !lines[active + 1]) return;
     const progress = (time - lines[active].at) / (lines[active + 1].at - lines[active].at);
     [...row.children].forEach((dot, i) => {
@@ -51,13 +56,13 @@ export function createLyrics(element, { seek }) {
 
   function draw(i) {
     const { text, latin, words } = lines[i];
-    const sung = [];
+    const spans = [];
     // Spaces stay outside the words, which would swallow them.
     const timed = (key) => words.flatMap((word, k) => {
       const content = word[key] ?? word.text, element = document.createElement('span');
       element.className = 'word';
       element.textContent = content.trim();
-      sung.push({ element, start: word.start, end: word.end });
+      spans.push({ element, word });
       const space = key === 'latin' ? k + 1 < words.length : /\s$/.test(content);
       return space ? [element, ' '] : [element];
     });
@@ -72,7 +77,7 @@ export function createLyrics(element, { seek }) {
       });
     rows[i].replaceChildren(...parts);
     rows[i].classList.toggle('timed', !!words);
-    lines[i].sung = words && sung;
+    lines[i].spans = words && spans;
   }
 
   // A line shows from its timestamp, but not before the last one's words are over, nor after its own first word.
@@ -150,7 +155,7 @@ export function createLyrics(element, { seek }) {
       });
     },
 
-    // When each word of a line is sung: [{ text, latin, start, end }].
+    // When each word of a line is sung: [{ text, latin, start, end, letters }].
     time(index, words) {
       lines[index + added].words = words;
       draw(index + added);
