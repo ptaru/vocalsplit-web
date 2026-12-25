@@ -1,4 +1,5 @@
 const FOCUS = 0.28; // height of the current line, as a fraction
+const REST = 0.5; // seconds from a line's last word to the dots of a break
 const BROWSE = 3000; // ms after scrolling before following again
 
 const SMOOTH = 0.1; // seconds either side
@@ -19,7 +20,7 @@ function sung({ start, end, letters }, time) {
 
 export function createLyrics(element, { seek }) {
   let lines = [], rows = [], active = -1, now = 0, browsedAt = -BROWSE, settle = 0;
-  let added = 0; // 1 if a first break was added
+  let given = []; // the lines given to `set`, without the breaks added here
 
   for (const type of ['touchstart', 'touchmove', 'wheel']) {
     element.addEventListener(type, browse, { passive: true });
@@ -97,10 +98,53 @@ export function createLyrics(element, { seek }) {
   function place() {
     let over = 0, next = Infinity;
     lines.forEach((line) => {
-      line.at = Math.max(line.time, over);
+      // After a break, a line only shows once it is about to be sung.
+      line.at = Math.max(line.time, over, line.words?.[0].afterBreak ? line.words[0].start - 1 : 0);
       over = line.words?.at(-1).end ?? 0;
     });
     for (const line of [...lines].reverse()) line.at = next = Math.min(next, line.at, line.words?.[0].start ?? Infinity);
+  }
+
+  function gapRow() {
+    const row = document.createElement('button');
+    // Always takes up its space, so lines do not jump.
+    row.className = 'gap';
+    row.setAttribute('aria-label', 'Instrumental break');
+    row.append(...Array.from({ length: 3 }, () => {
+      const dot = document.createElement('span');
+      dot.textContent = '•';
+      return dot;
+    }));
+    return row;
+  }
+
+  // Shows the break that word sync found before line `i`, from the last word on, whether or not the lyrics mark it.
+  function addBreak(i) {
+    const marked = lines[i - 1].text ? null : lines[i - 1], before = lines[marked ? i - 2 : i - 1];
+    if (!before?.words) return;
+    const time = before.words.at(-1).end + REST;
+    if (marked) {
+      marked.time = time;
+      return;
+    }
+    const line = { time, at: time, text: '', found: true }, row = gapRow(), next = rows[i];
+    row.onclick = () => {
+      resume();
+      seek(line.at);
+    };
+    const top = next.offsetTop;
+    lines.splice(i, 0, line);
+    rows.splice(i, 0, row);
+    next.before(row);
+    if (i <= active) {
+      // Above the current line, which stays where it is.
+      active++;
+      element.scrollTop += next.offsetTop - top;
+      if (performance.now() - browsedAt >= BROWSE) follow('smooth');
+    } else if (!matchMedia('(prefers-reduced-motion)').matches) {
+      row.animate([{ height: 0, paddingBlock: 0 }, { height: `${row.offsetHeight}px` }], { duration: 380, easing: 'ease-in-out' });
+    }
+    focus();
   }
 
   function follow(behavior) {
@@ -110,33 +154,20 @@ export function createLyrics(element, { seek }) {
 
   return {
     set(next) {
-      lines = next ?? [];
+      given = lines = (next ?? []).map((line) => ({ ...line, at: line.time }));
       active = -1;
       now = 0;
       resume();
       const timed = lines.length > 0 && lines[0].time !== null;
       // The wait for the first line is a break too.
       if (timed && lines[0].time > 0) {
-        lines = [{ time: 0, text: '' }, ...(lines[0].text ? lines : lines.slice(1))];
+        lines = [{ time: 0, at: 0, text: '' }, ...(lines[0].text ? lines : lines.slice(1))];
       }
       element.classList.toggle('plain', !timed);
-      lines = lines.map((line) => ({ ...line, at: line.time }));
-      added = lines.length - (next?.length ?? 0);
       rows = lines.map((line) => {
         const { text } = line;
-        const row = document.createElement(timed ? 'button' : 'div');
-        if (timed && !text) {
-          // Always takes up its space, so lines do not jump.
-          row.className = 'gap';
-          row.setAttribute('aria-label', 'Instrumental break');
-          row.append(...Array.from({ length: 3 }, () => {
-            const dot = document.createElement('span');
-            dot.textContent = '•';
-            return dot;
-          }));
-        } else {
-          row.textContent = text || ' ';
-        }
+        const row = timed && !text ? gapRow() : document.createElement(timed ? 'button' : 'div');
+        if (!timed || text) row.textContent = text || ' ';
         if (timed) row.onclick = () => {
           resume();
           seek(line.at);
@@ -166,17 +197,25 @@ export function createLyrics(element, { seek }) {
     romanise(spellings) {
       spellings.forEach((latin, i) => {
         if (!latin) return;
-        lines[i + added].latin = latin;
-        draw(i + added);
+        given[i].latin = latin;
+        draw(lines.indexOf(given[i]));
       });
     },
 
-    // When each word of a line is sung: [{ text, latin, start, end, letters }]. Lines already begun keep their first times.
+    // When each word of a line is sung: [{ text, latin, start, end, letters, afterBreak }].
+    // Lines already begun keep their first times.
     time(index, words) {
-      const line = lines[index + added];
+      const line = given[index], i = lines.indexOf(line);
       if (line.words && Math.min(line.at, line.words[0].start, words[0].start) <= now) return;
       line.words = words;
-      draw(index + added);
+      draw(i);
+      if (words[0].afterBreak) addBreak(i);
+      else if (lines[i - 1]?.found && i - 1 > active) {
+        // Better times have closed the gap.
+        lines.splice(i - 1, 1);
+        rows.splice(i - 1, 1)[0].remove();
+        focus();
+      }
       place();
     },
 
