@@ -1,4 +1,4 @@
-// Splits line-synced lyrics into words, and has a worker find when each is sung.
+// Splits lyrics into words, and has a worker find when each is sung.
 
 // The network's letters, from 1 up. 0 is silence, and 28 stands for a word it cannot spell, such as a number.
 const LETTERS = new Map([..."aienoutsrmkldghybpwcvjzf'qx"].map((letter, i) => [letter, i + 1]));
@@ -34,9 +34,11 @@ export function split(text) {
 
 /**
  * `show(line, words)` gets each line's index and its words, [{ text, latin, start, end, letters }]. Lines come in order, and all
- * of them again if the timestamps turn out to be early or late as a whole. `measure(speed)` gets seconds of audio aligned a second.
+ * of them again if the timestamps turn out to be early or late as a whole. Lyrics without timestamps go to `replace(lines, words)`
+ * instead, once: only the lines that are sung, now [{ time, text }], and the words of each. `measure(speed)` gets seconds of
+ * audio aligned a second.
  */
-export function createWordSync(show, measure = () => {}) {
+export function createWordSync(show, measure = () => {}, replace = () => {}) {
   let worker = null, run = 0;
 
   function stop() {
@@ -48,11 +50,12 @@ export function createWordSync(show, measure = () => {}) {
   return {
     stop,
 
-    /** `lines` as from lrclib.js and `length` in samples. Resolves to whether vocals are wanted. */
+    /** `lines` as from lrclib.js, and `length` in samples. Resolves to whether vocals are wanted. */
     async start(lines, length) {
       stop();
-      const current = run;
-      const parts = lines.map(({ text }) => split(text)), flat = parts.flat().map((word) => word.trim());
+      const current = run, timed = lines[0]?.time !== null;
+      // Plain lyrics often name the parts of the song, such as [Chorus].
+      const parts = lines.map(({ text }) => (!timed && /^\[.*\]$/.test(text) ? [] : split(text))), flat = parts.flat().map((word) => word.trim());
       if (!flat.length || !navigator.gpu) return false;
       // Romanised together, as kana anywhere in a song decides how its Han characters are read.
       const latin = flat.some((word) => /[^\p{Script=Latin}\p{Script=Common}\p{M}]/u.test(word))
@@ -76,14 +79,18 @@ export function createWordSync(show, measure = () => {}) {
       };
       worker.onmessage = ({ data }) => {
         if (data.type === 'lines') {
-          data.lines.forEach((times, i) => {
-            const { index, words } = wanted[data.first + i];
-            show(index, words.map(({ text, latin }, k) => ({ text, latin, ...times[k] })));
-          });
+          const found = data.lines.map((times, i) => (
+            wanted[data.first + i].words.map(({ text, latin }, k) => ({ text, latin, ...times[k] }))));
+          if (timed) found.forEach((words, i) => show(wanted[data.first + i].index, words));
+          else {
+            // After a break, a line shows shortly before it is sung.
+            replace(found.map(([{ start, afterBreak }], i) => (
+              { time: Math.max(0, start - (afterBreak ? 1 : 0)), text: lines[wanted[i].index].text })), found);
+          }
         } else if (data.type === 'speed') {
           measure(data.speed);
         } else {
-          // Line sync stays wherever there are no words.
+          // Line sync or plain text stays wherever there are no words.
           if (data.type === 'error') console.warn('Word sync stopped:', data.detail);
           stop();
         }

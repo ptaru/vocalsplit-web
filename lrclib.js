@@ -110,9 +110,16 @@ async function lookup(song, length, signal) {
   let found = null;
   for (const query of queries) {
     signal.throwIfAborted();
-    found = best(await (first ?? search(query, signal)), song, duration);
+    const plain = found;
+    try {
+      found = best(await (first ?? search(query, signal)), song, duration);
+    } catch (error) {
+      if (!plain) throw error;
+    }
     first = null;
-    if (found) break;
+    // Plain lyrics will do if neither search has timed ones.
+    if (found?.synced) break;
+    found = plain ?? found;
   }
   try {
     localStorage.setItem(id, JSON.stringify(found ? { found } : { at: Date.now() }));

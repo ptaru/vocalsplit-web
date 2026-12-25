@@ -100,13 +100,23 @@ let wordSpeed = 0; // times real time; 0 until known
 const wordSync = createWordSync((line, words) => lyrics.time(line, words), (speed) => {
   wordSpeed = speed;
   render();
+}, (lines, words) => {
+  // Lyrics that had no timestamps. The current line comes first, as breaks open up around it.
+  onScreen = lines;
+  lyrics.set(lines);
+  lyrics.update(player.time);
+  words.forEach((line, i) => lyrics.time(i, line));
+  lyrics.update(player.time);
+  lyrics.show();
+  addSpellings(lines);
 });
+let onScreen = null; // the lines given to `lyrics`
 let heard = null; // segments given to word sync; null while it is off
 async function syncWords(lines) {
   heard = null;
   wordSpeed = 0;
   wordSync.stop();
-  if (!lines?.length || lines[0].time === null || !player.loaded) return;
+  if (!lines?.length || !player.loaded) return;
   const current = generation;
   if (await wordSync.start(lines, player.length) && current === generation) {
     heard = 0;
@@ -158,6 +168,7 @@ function renderArt() {
 function setLyrics(lines) {
   document.body.classList.toggle('has-lyrics', lines !== null);
   document.body.classList.remove('can-romanise');
+  onScreen = lines;
   lyrics.set(lines);
   lyrics.update(player.time);
   showLyrics();
@@ -178,9 +189,8 @@ const FOREIGN = /[\u0900-\u0D7F\uAC00-\uD7A3\p{Script=Han}]/u;
 async function addSpellings(lines) {
   const texts = lines.map(({ text }) => text);
   if (!texts.some((text) => FOREIGN.test(text))) return;
-  const current = generation;
   const spellings = await import('./romanise.js').then(({ romanise }) => romanise(texts)).catch(() => null);
-  if (!spellings || current !== generation) return;
+  if (!spellings || lines !== onScreen) return;
   lyrics.romanise(spellings);
   document.body.classList.add('can-romanise');
   lyrics.show();
