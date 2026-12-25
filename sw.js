@@ -1,9 +1,9 @@
 // Network first; the saved copies are only for offline.
 const CACHE = 'vocalsplit-page';
 // What the page needs to start. The rest is saved when used.
-const FILES = ['./', 'about.html', 'style.css', 'manifest.webmanifest', 'icons/180.png', 'icons/192.png',
+const FILES = ['./', 'style.css', 'manifest.webmanifest', 'icons/180.png', 'icons/192.png',
   'app.js', 'audio.js', 'bar.js', 'blur.js', 'dsp.js', 'engine.js', 'export.js', 'guide.js', 'karaoke.js',
-  'lrclib.js', 'lyrics.js', 'tags.js', 'worker.js', 'models/weights.json'];
+  'lrclib.js', 'lyrics.js', 'tags.js', 'unpack.js', 'weights.js', 'worker.js'];
 
 // Cloudflare redirects about.html to about, and browsers refuse saved redirects.
 const key = (url) => url.replace(/\.html(?=$|\?)/, '');

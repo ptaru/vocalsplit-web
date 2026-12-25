@@ -1,6 +1,6 @@
 # VocalSplit
 
-Turn down the vocals in any song, in your browser. A small neural network separates them on your device with WebGPU, and the audio never leaves it. [about.html](about.html) explains how it works.
+Turn down the vocals in any song, in your browser. A small neural network separates them on your device with WebGPU, and the audio never leaves it.
 
 ```bash
 python3 serve.py  # http://localhost:8765

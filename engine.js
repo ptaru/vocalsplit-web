@@ -1,6 +1,8 @@
 // WebGPU runtime for VocalSplit. Weights: see models/LICENSE.
 // Tensors are [freq][time][channels / 4] of vec4. Dispatches are recorded once and replayed per chunk.
 
+import { toHalf } from './weights.js';
+
 const HEADS = 8, DIM_HEAD = 64, INNER4 = (HEADS * DIM_HEAD) / 4;
 const DIMS = [16, 32, 64, 128];
 const RATES = [0.05, 0.2, 0.2, 0.2, 0.35];
@@ -771,52 +773,17 @@ alias M = mat4x4<F>;`;
     return buffer;
   };
 
-  // Deflated FP16, or 8-bit levels with per-channel scales and optional outliers.
-  weights = await new Response(new Blob([weights]).stream()
-    .pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
-  const expand = ([at, count, group, scalesAt, largeAt, large = 0]) => {
-    const padded = Math.ceil(count / 8) * 8;
-    if (group === undefined) return new Uint16Array(weights, at, padded).slice();
-    const levels = new Int8Array(weights, at, count);
-    const scales = new Float32Array(weights, scalesAt, (count / group) * 4);
-    const values = new Float32Array(padded);
-    const scale = (i) => scales[Math.floor(i / group) * 4 + (i % 4)];
-    for (let i = 0; i < count; i++) values[i] = levels[i] * scale(i);
-    const pairs = new Int32Array(weights, largeAt ?? 0, 2 * large);
-    for (let j = 0; j < pairs.length; j += 2) values[pairs[j]] = pairs[j + 1] * scale(pairs[j]);
-    return toHalf(values);
-  };
   const widen = (h) => {
     const e = (h >> 10) & 31, m = h & 1023, sign = h & 0x8000 ? -1 : 1;
     if (e === 0) return sign * m * 2 ** -24;
     return sign * (1 + m / 1024) * 2 ** (e - 15);
   };
-  const QKV_OLD = 5 * INNER4 + HEADS / 4, QKV_NEW = 3 * INNER4 + HEADS / 4;
   const cache = new Map();
   const W = (name) => {
     if (!cache.has(name)) {
       const entry = index[name];
       if (!entry) throw new Error(`missing weight ${name}`);
-      let slice = expand(entry);
-      // Drop the duplicated q_rot/k_rot blocks.
-      if (name.endsWith('.qkv.weight') || name.endsWith('.qkv.bias')) {
-        const count = entry[1];
-        if (count % QKV_OLD === 0) {
-          const per = count / QKV_OLD;
-          const pruned = new Uint16Array(Math.ceil((QKV_NEW * per) / 8) * 8);
-          const take = [
-            [0, INNER4],
-            [2 * INNER4, 3 * INNER4],
-            [4 * INNER4, QKV_OLD],
-          ];
-          let dst = 0;
-          for (const [s, e] of take) {
-            pruned.set(slice.subarray(s * per, e * per), dst);
-            dst += (e - s) * per;
-          }
-          slice = pruned;
-        }
-      }
+      const slice = new Uint16Array(weights, entry[0], entry[1]);
       cache.set(name, upload(f16 ? slice : Float32Array.from(slice, widen)));
     }
     return cache.get(name);
@@ -1192,20 +1159,4 @@ alias M = mat4x4<F>;`;
       return out;
     },
   };
-}
-
-const scratchFloat = new Float32Array(1), scratchBits = new Uint32Array(scratchFloat.buffer);
-
-// Float16Array is not available everywhere.
-function toHalf(values) {
-  const out = new Uint16Array(values.length);
-  for (let i = 0; i < values.length; i++) {
-    scratchFloat[0] = values[i];
-    const bits = scratchBits[0], sign = (bits >>> 16) & 0x8000;
-    const exponent = ((bits >>> 23) & 255) - 112, mantissa = bits & 0x7fffff;
-    if (exponent >= 31) out[i] = sign | 0x7bff;
-    else if (exponent <= 0) out[i] = sign | Math.round(Math.abs(values[i]) * 2 ** 24);
-    else out[i] = sign + (((exponent << 10) | (mantissa >>> 13)) + ((mantissa >>> 12) & 1));
-  }
-  return out;
 }
