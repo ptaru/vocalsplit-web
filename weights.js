@@ -40,14 +40,24 @@ function layOut(packed) {
     if (name.endsWith('.r')) {
       // A large convolution: a step for each output channel (32nds of an octave) and for each input (quarters).
       const base = name.slice(0, -2), columns = packed[`${base}.c`].levels, weight = packed[`${base}.weight`];
-      const rowStep = Float64Array.from(levels, (v) => 2 ** ((v + steps[next]) / 32));
-      const columnStep = Float64Array.from(columns, (v) => 2 ** ((v + steps[next + 1]) / 4));
+      const rows = levels.length, cols = columns.length;
+      const rowStep = new Float64Array(rows), columnStep = new Float64Array(cols);
+      const rShift = steps[next], cShift = steps[next + 1];
+      for (let r = 0; r < rows; r++) rowStep[r] = 2 ** ((levels[r] + rShift) / 32);
+      for (let c = 0; c < cols; c++) columnStep[c] = 2 ** ((columns[c] + cShift) / 4);
       next += 2;
-      const values = Float32Array.from(weight.levels, (v, i) =>
-        v && v * rowStep[Math.floor(i / columns.length)] * columnStep[i % columns.length]);
+      const src = weight.levels, values = new Float32Array(src.length);
+      for (let r = 0, idx = 0; r < rows; r++) {
+        const rs = rowStep[r];
+        for (let c = 0; c < cols; c++, idx++) {
+          const v = src[idx];
+          if (v) values[idx] = v * rs * columnStep[c];
+        }
+      }
       place(tensors, `${base}.weight`, values, weight.rest[0]);
     } else if (!packed[name.replace(/weight$/, 'r')] || !name.endsWith('.weight')) {
-      const step = 2 ** (steps[next++] / 4), values = Float32Array.from(levels, (v) => v * step);
+      const step = 2 ** (steps[next++] / 4), values = new Float32Array(levels.length);
+      for (let i = 0; i < levels.length; i++) values[i] = levels[i] * step;
       place(tensors, name, values, name.endsWith('.dw.weight') ? [shape[0], shape[1], 1] : layout);
     }
   }
@@ -56,19 +66,31 @@ function layOut(packed) {
 
 /** Tiles [output, input, kernel] values as mat4x4 blocks, one tensor for each upsampling phase. */
 function place(tensors, name, values, layout) {
-  if (!layout) { tensors[name] = toHalf(values); return; }
-  const [outputs, kernel, phases] = layout, row = values.length / outputs, inputs = row / kernel, across = Math.min(inputs, 4);
+  const half = toHalf(values);
+  if (!layout) { tensors[name] = half; return; }
+  const [outputs, kernel, phases] = layout, row = half.length / outputs, inputs = row / kernel, across = Math.min(inputs, 4);
+  const outCount = outputs / phases, kStride = across * 4;
   for (let phase = 0; phase < phases; phase++) {
-    const tiled = new Float32Array(Math.ceil(outputs / phases / 4) * 4 * row);
-    for (let o = 0; o < outputs / phases; o++) {
-      const from = (o * phases + phase) * row, block = (o >> 2) * row * 4;
-      for (let i = 0; i < inputs; i++) {
-        for (let k = 0; k < kernel; k++) {
-          tiled[block + (((i >> 2) * kernel + k) * across + (i & 3)) * 4 + (o & 3)] = values[from + i * kernel + k];
+    const tiled = new Uint16Array(Math.ceil(outCount / 4) * 4 * row);
+    for (let o = 0; o < outCount; o++) {
+      const from = (o * phases + phase) * row, block = (o >> 2) * row * 4 + (o & 3);
+      if (kernel === 1) {
+        for (let i = 0; i < inputs; i++) {
+          const v = half[from + i];
+          if (v) tiled[block + ((i >> 2) * across + (i & 3)) * 4] = v;
+        }
+      } else {
+        for (let i = 0; i < inputs; i++) {
+          const src = from + i * kernel;
+          let dst = block + ((i >> 2) * kernel * across + (i & 3)) * 4;
+          for (let k = 0; k < kernel; k++, dst += kStride) {
+            const v = half[src + k];
+            if (v) tiled[dst] = v;
+          }
         }
       }
     }
-    tensors[phases > 1 || name.includes('.up_convs.') ? `${name}.${phase}` : name] = toHalf(tiled);
+    tensors[phases > 1 || name.includes('.up_convs.') ? `${name}.${phase}` : name] = tiled;
   }
 }
 
@@ -95,17 +117,18 @@ function read(buffer) {
   return { weights: buffer, tensors };
 }
 
-const scratchFloat = new Float32Array(1), scratchBits = new Uint32Array(scratchFloat.buffer);
-
 // Float16Array is not available everywhere.
 export function toHalf(values) {
-  const out = new Uint16Array(values.length);
-  for (let i = 0; i < values.length; i++) {
-    scratchFloat[0] = values[i];
-    const bits = scratchBits[0], sign = (bits >>> 16) & 0x8000;
+  const f32 = values instanceof Float32Array ? values : Float32Array.from(values);
+  const u32 = new Uint32Array(f32.buffer, f32.byteOffset, f32.length);
+  const out = new Uint16Array(f32.length);
+  for (let i = 0; i < f32.length; i++) {
+    const bits = u32[i];
+    if (bits === 0) continue;
+    const sign = (bits >>> 16) & 0x8000;
     const exponent = ((bits >>> 23) & 255) - 112, mantissa = bits & 0x7fffff;
     if (exponent >= 31) out[i] = sign | 0x7bff;
-    else if (exponent <= 0) out[i] = sign | Math.round(Math.abs(values[i]) * 2 ** 24);
+    else if (exponent <= 0) out[i] = sign | Math.round(Math.abs(f32[i]) * 16777216);
     else out[i] = sign + (((exponent << 10) | (mantissa >>> 13)) + ((mantissa >>> 12) & 1));
   }
   return out;
