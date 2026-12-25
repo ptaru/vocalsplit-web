@@ -99,8 +99,10 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;
 #lyrics.browsing > button { color: #fff; text-shadow: 0 0 0 #fff0; }
 #lyrics.browsing > button:not(.current) { opacity: .72; }
 #lyrics > button.gap:not(.current), #lyrics > button.gap:last-child { opacity: 0; }
-.gap span { display: inline-block; margin-right: 2px; opacity: calc(.35 + .65 * var(--filled, 0));
-  transform: scale(calc(1 + .6 * var(--filled, 0))); transition: opacity .12s linear, transform .12s linear; }
+/* Clipped to size, as scaling can blur the edge. */
+.gap span { display: inline-block; width: .416em; height: .416em; margin-right: .1em; vertical-align: .15em;
+  background: currentColor; opacity: calc(.35 + .65 * var(--filled, 0));
+  clip-path: circle(calc(.13em + .078em * var(--filled, 0))); transition: opacity .12s linear, clip-path .12s linear; }
 #lyrics .latin, #lyrics .original { display: block; }
 #lyrics:not(.romanised) .latin { display: none; }
 #lyrics .latin::first-letter { text-transform: uppercase; }
