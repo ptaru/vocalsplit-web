@@ -118,11 +118,12 @@ export function createLyrics(element, { seek }) {
     return row;
   }
 
-  // Shows the break that word sync found before line `i`, from the last word on, whether or not the lyrics mark it.
+  // Shows the break that word sync found before line `i`, from the last word or the start of the song on, whether or not
+  // the lyrics mark it.
   function addBreak(i) {
-    const marked = lines[i - 1].text ? null : lines[i - 1], before = lines[marked ? i - 2 : i - 1];
-    if (!before?.words) return;
-    const time = before.words.at(-1).end + REST;
+    const marked = lines[i - 1]?.text === '' ? lines[i - 1] : null, before = lines[marked ? i - 2 : i - 1];
+    if (before && !before.words) return;
+    const time = before ? before.words.at(-1).end + REST : 0;
     if (marked) {
       marked.time = time;
       return;
