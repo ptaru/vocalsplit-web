@@ -6,6 +6,9 @@ function scriptOf(character) {
   const code = character.codePointAt(0);
   if ([0x964, 0x965, 0x970].includes(code)) return null; // shared punctuation
   if (code >= 0x900 && code < 0xD80) return INDIAN[(code - 0x900) >> 7];
+  if (code === 0x37E || code === 0x387 || (code >= 0x482 && code <= 0x489)) return null; // punctuation and signs
+  if ((code >= 0x370 && code < 0x400) || (code >= 0x1F00 && code < 0x2000)) return 'greek';
+  if (code >= 0x400 && code < 0x530) return 'cyrillic';
   if (code >= 0xAC00 && code <= 0xD7A3) return 'hangul';
   if (code === 0x30FB) return null; // katakana middle dot
   if (code >= 0x3041 && code <= 0x30FF) return 'kana';
@@ -28,18 +31,23 @@ export async function romanise(lines) {
   // Kana means the Han characters are Japanese.
   const japanese = kana > 0 && kana * 10 >= han;
   const chinese = han > 0 && !japanese ? await loadChinese() : null;
-  const result = lines.map((line) => romaniseLine(line, chinese));
+  const language = cyrillicLanguage(lines);
+  const result = lines.map((line) => romaniseLine(line, chinese, language));
   return result.some((line) => line !== null) ? result : null;
 }
 
-function romaniseLine(line, chinese) {
+function romaniseLine(line, chinese, language) {
+  // The Ukrainian and Belarusian apostrophe does the work of a Russian ъ.
+  if (language === 'ukrainian' || language === 'belarusian') line = line.replace(/(?<=[\u0400-\u052F])['’ʼ](?=[\u0400-\u052F])/g, 'ъ');
+  const isGreek = [...line].some((character) => scriptOf(character) === 'greek');
   let output = '', run = '', script = null, changed = false;
   function flush() {
     if (!script) output += run;
     else if (run) {
       // Chinese has no spaces.
       if (script === 'han' && /[\p{L}\p{N}]$/u.test(output)) output += ' ';
-      output += script === 'han' ? chinese(run) : script === 'hangul' ? korean(run) : indian(run, script);
+      output += script === 'han' ? chinese(run) : script === 'hangul' ? korean(run)
+        : script === 'cyrillic' ? cyrillic(run, language) : script === 'greek' ? greek(run) : indian(run, script);
       changed = true;
     }
     run = '';
@@ -47,6 +55,8 @@ function romaniseLine(line, chinese) {
   // Joiners are silent.
   for (const character of line.normalize('NFC').replace(/[\u200B-\u200D]/g, '')) {
     let next = scriptOf(character);
+    // Accents go with the letter before.
+    if (!next && (script === 'greek' || script === 'cyrillic') && /\p{M}/u.test(character)) next = script;
     if (next === 'kana' || (next === 'han' && !chinese)) next = null;
     if (next !== script) {
       const wasHan = script === 'han';
@@ -54,10 +64,138 @@ function romaniseLine(line, chinese) {
       script = next;
       if (wasHan && /[\p{L}\p{N}]/u.test(character)) output += ' ';
     }
-    run += next ? character : PUNCTUATION[character] ?? character;
+    // A Greek question mark looks like a semicolon.
+    run += next ? character : isGreek && character === ';' ? '?' : PUNCTUATION[character] ?? character;
   }
   flush();
   return changed ? output.trim().replace(/\s+/g, ' ') : null;
+}
+
+// MARK: Cyrillic
+
+const CYRILLIC = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p',
+  р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'kh', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'shch', ы: 'y', э: 'e', і: 'i', ї: 'yi',
+  є: 'ye', ґ: 'g', ѐ: 'e', ѝ: 'i', ј: 'y', љ: 'ly', њ: 'ny', ђ: 'dj', ћ: 'ch', џ: 'j', ѓ: 'gy', ќ: 'ky', ѕ: 'dz', ә: 'a',
+  ғ: 'gh', қ: 'q', ң: 'ng', ө: 'o', ұ: 'u', ү: 'u', һ: 'h', ҳ: 'h', ҷ: 'j', җ: 'j', ӣ: 'i', ӯ: 'u',
+};
+const WITH_SH = ['что', 'чтоб', 'чтобы', 'ничто', 'конечно', 'скучно'];
+const WITH_G = ['ого', 'много', 'немного', 'намного', 'ненамного', 'строго', 'дорого', 'недорого', 'убого', 'лого'];
+
+// Told from letters the others lack. Serbian stands for Macedonian too, and the rest, such as Kazakh, read like Russian.
+function cyrillicLanguage(lines) {
+  const text = lines.join('\n').toLowerCase().normalize('NFC');
+  if (/[әғқңөұүһҳҷҗӣӯ]/.test(text)) return 'other';
+  if (/[јљњђћџѓќѕ]/.test(text)) return 'serbian';
+  if (/ў/.test(text) || (/і/.test(text) && /ы/.test(text))) return 'belarusian';
+  if (/[іїєґ]/.test(text)) return 'ukrainian';
+  // Russian only has ъ before these.
+  return /ъ(?![еёюя])/.test(text) && !/[ыэё]/.test(text) ? 'bulgarian' : 'russian';
+}
+
+const isUpper = (letter) => letter !== undefined && /\p{Lu}/u.test(letter);
+
+// All capitals only among others.
+function cased(latin, letters, i) {
+  if (!isUpper(letters[i])) return latin;
+  return isUpper(letters[i - 1]) || isUpper(letters[i + 1]) ? latin.toUpperCase() : latin.slice(0, 1).toUpperCase() + latin.slice(1);
+}
+
+function cyrillicLetter(letter, before, after, language) {
+  const hushed = /[жшчщ]/.test(before ?? ''), is = (...languages) => languages.includes(language);
+  switch (letter) {
+    case 'е':
+      if (is('ukrainian', 'bulgarian', 'serbian')) return 'e';
+      return !before || /[аеёиоуыэюяіїєәөұүӣӯьъ]/.test(before) ? 'ye' : 'e';
+    case 'ё': return hushed ? 'o' : 'yo';
+    case 'ю': return hushed ? 'u' : 'yu';
+    case 'я': return hushed ? 'a' : 'ya';
+    case 'ь': return after === 'о' || after === 'и' ? 'y' : '';
+    case 'ъ': return is('bulgarian') ? 'a' : '';
+    case 'ў': return is('belarusian') ? 'w' : 'o';
+    case 'и': return is('ukrainian') ? 'y' : 'i';
+    case 'г': return is('ukrainian', 'belarusian') ? 'h' : 'g';
+    case 'х': return is('bulgarian', 'serbian') ? 'h' : 'kh';
+    case 'щ': return is('bulgarian') ? 'sht' : 'shch';
+    default: return CYRILLIC[letter] ?? letter;
+  }
+}
+
+function cyrillic(run, language) {
+  const letters = [...run.replace(/[\u0300\u0301]/g, '')], lower = letters.map((letter) => letter.toLowerCase());
+  const word = lower.join('');
+  // The endings -ого and -его, and "сегодня".
+  const withV = word.startsWith('сегодня') ? 2 : /[ое]го$/.test(word) && !WITH_G.includes(word) ? lower.length - 2 : -1;
+  let output = '';
+  lower.forEach((letter, i) => {
+    let latin = cyrillicLetter(letter, lower[i - 1], lower[i + 1], language);
+    if (language === 'russian') {
+      if (letter === 'ч' && WITH_SH.includes(word)) latin = 'sh';
+      if (letter === 'г' && i === withV) latin = 'v';
+    }
+    // As in "novye" and "novy".
+    if (/y$/i.test(output) && latin[0] === 'y') latin = latin.slice(1);
+    output += cased(latin, letters, i);
+  });
+  return output;
+}
+
+// MARK: Greek
+
+const GREEK = {
+  α: 'a', β: 'v', γ: 'g', δ: 'd', ε: 'e', ζ: 'z', η: 'i', θ: 'th', ι: 'i', κ: 'k', λ: 'l', μ: 'm', ν: 'n', ξ: 'x', ο: 'o',
+  π: 'p', ρ: 'r', σ: 's', τ: 't', υ: 'i', φ: 'f', χ: 'h', ψ: 'ps', ω: 'o',
+};
+// First in a word, and later.
+const GREEK_PAIRS = {
+  μπ: ['b', 'mb'], ντ: ['d', 'nd'], γκ: ['g', 'ng'], γγ: ['ng', 'ng'], γχ: ['nh', 'nh'], γξ: ['nx', 'nx'],
+};
+const GREEK_VOWEL = /[αεηιουω]/;
+
+// The sound that starts at a letter, and how many letters it takes.
+function greekSound(letters, i) {
+  const { base, accented } = letters[i], next = letters[i + 1], follower = letters[i + 2]?.base;
+  const single = GREEK[base] ?? base;
+  if (!next) return [single, 1];
+  const pair = base + next.base;
+  if (GREEK_PAIRS[pair]) return [GREEK_PAIRS[pair][i === 0 ? 0 : 1], 2];
+  if (base === 'γ') return [GREEK_VOWEL.test(next.base) && /^(i$|e)/.test(greekSound(letters, i + 1)[0]) ? 'y' : single, 1];
+  // An accent or a diaeresis keeps two vowels apart.
+  if (accented || next.separate) return [single, 1];
+  if (pair === 'αι') return ['e', 2];
+  if (['ει', 'οι', 'υι'].includes(pair)) return ['i', 2];
+  if (pair === 'ου') return ['ou', 2];
+  if (['αυ', 'ευ', 'ηυ'].includes(pair)) {
+    if (follower === 'φ' || follower === 'β') return [single, 2]; // the same sound again
+    return [single + (!follower || /[θκξπστφχψ]/.test(follower) ? 'f' : 'v'), 2];
+  }
+  return [single, 1];
+}
+
+// As it is said today.
+function greek(run) {
+  const letters = [], cases = [];
+  for (const character of run.normalize('NFD')) {
+    const last = letters.at(-1);
+    if (/[\u0300\u0301\u0342]/.test(character)) { if (last) last.accented = true; }
+    else if (character === '\u0308') { if (last) last.separate = true; }
+    else if (!/[\u0313\u0314\u0345\u0304\u0306]/.test(character)) {
+      const base = character.toLowerCase();
+      letters.push({ base: base === 'ς' ? 'σ' : base, accented: false, separate: false });
+      cases.push(character);
+    }
+  }
+  let output = '';
+  for (let i = 0; i < letters.length;) {
+    const [latin, length] = greekSound(letters, i);
+    output += cased(latin, cases, i);
+    i += length;
+    if (latin !== 'y' || i >= letters.length) continue;
+    // The y takes over an unstressed i before another vowel, as in "yati" for γιατί.
+    const [glide, taken] = greekSound(letters, i), end = i + taken;
+    if (glide === 'i' && !letters.slice(i, end).some(({ accented }) => accented) && GREEK_VOWEL.test(letters[end]?.base ?? '')) i = end;
+  }
+  return output;
 }
 
 // MARK: Indian languages

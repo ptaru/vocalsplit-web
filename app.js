@@ -183,8 +183,8 @@ async function addLyrics() {
   if (!signal.aborted) setLyrics(found);
 }
 
-// Indian scripts, Korean and Chinese.
-const FOREIGN = /[\u0900-\u0D7F\uAC00-\uD7A3\p{Script=Han}]/u;
+// Indian scripts, Korean, Chinese, Cyrillic and Greek.
+const FOREIGN = /[\u0900-\u0D7F\uAC00-\uD7A3\p{Script=Han}\p{Script=Cyrillic}\p{Script=Greek}]/u;
 
 async function addSpellings(lines) {
   const texts = lines.map(({ text }) => text);
