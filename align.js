@@ -13,7 +13,6 @@ const OFFSET = 0.4; // seconds the timestamps must be out by, as a whole, to be 
 const LINGER = 0.1; // seconds a word lasts after its last letter was heard, unless the next begins
 const BREAK = 5; // seconds without words that make a break, when at least
 const EMPTY = 0.6; // of it is quiet
-const HEARD = 0.5; // letters a second in an intro, above which it has singing the lyrics leave out
 const BLANK = 0;
 const IMPOSSIBLE = -1e9;
 export const FRAME = 0.02; // seconds
@@ -79,12 +78,6 @@ export function createAligner(lines, frames, classes) {
 
   const step = (state, at) => steps[rowStart[at] + state - rowLow[at]];
 
-  // Whether nothing is sung until `end`. Goes by letters, as there is nothing loud yet to tell quiet frames from.
-  function isIntro(end) {
-    const heard = values.slice(0, Math.round(end / FRAME)).filter((row) => row.some((value) => value > row[BLANK])).length;
-    return end >= BREAK && heard < HEARD * end;
-  }
-
   // Follows the path in `state` after frame `end - 1` back to the start.
   function trace(state, end, lineCount) {
     const begins = new Array(wordCount).fill(0), ends = begins.slice(), heard = begins.slice(), total = begins.slice();
@@ -110,7 +103,8 @@ export function createAligner(lines, frames, classes) {
     for (const words of found) words.forEach((word, i) => { word.end = Math.min(word.end + LINGER, words[i + 1]?.start ?? Infinity); });
     // Breaks the lyrics may not mark. What is sung in a gap that is not quiet is missing from the lyrics.
     found.forEach((words, i) => {
-      if (!i) return void (words[0].afterBreak = isIntro(words[0].start));
+      // Before the first line, dots only say that the lyrics have yet to start.
+      if (!i) return void (words[0].afterBreak = words[0].start >= BREAK);
       const from = found[i - 1]?.at(-1).end, to = words[0].start;
       const gap = hushed.slice(Math.round(from / FRAME), Math.round(to / FRAME));
       words[0].afterBreak = to - from >= BREAK && gap.filter(Boolean).length >= EMPTY * gap.length;
