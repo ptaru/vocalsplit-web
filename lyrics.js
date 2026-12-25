@@ -110,11 +110,7 @@ export function createLyrics(element, { seek }) {
     // Always takes up its space, so lines do not jump.
     row.className = 'gap';
     row.setAttribute('aria-label', 'Instrumental break');
-    row.append(...Array.from({ length: 3 }, () => {
-      const dot = document.createElement('span');
-      dot.textContent = '•';
-      return dot;
-    }));
+    row.append(...Array.from({ length: 3 }, () => document.createElement('span')));
     return row;
   }
 
