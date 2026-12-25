@@ -32,7 +32,10 @@ export function split(text) {
   return words;
 }
 
-/** `show(line, words)` gets each line's index and its words, [{ text, latin, start, end, letters }], in order. */
+/**
+ * `show(line, words)` gets each line's index and its words, [{ text, latin, start, end, letters }]. Lines come in order, and all
+ * of them again if the timestamps turn out to be early or late as a whole.
+ */
 export function createWordSync(show) {
   let worker = null, run = 0;
 

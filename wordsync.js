@@ -1,5 +1,5 @@
 // Finds when each word is sung, while the vocals are still being separated.
-import { createAligner } from './align.js';
+import { createAligner, createQuiet } from './align.js';
 import { CLASSES, FRAMES, WINDOW, createLetters } from './letters.js';
 
 const STEP = 102400, CONTEXT = 160; // samples between windows, and the frames each shares with the one before
@@ -58,7 +58,7 @@ async function start({ length, lines }) {
   const resampler = createResampler(length);
   const frames = Math.max(0, Math.floor((resampler.total - 400) / 320) + 1);
   const letters = await createLetters();
-  const aligner = createAligner(lines, frames, CLASSES);
+  const aligner = createAligner(lines, frames, CLASSES), isQuiet = createQuiet();
   const audio = new Float32Array(WINDOW); // from the start of the next window
   let filled = 0, received = 0, window = 0, shown = 0, waiting = [];
 
@@ -68,14 +68,21 @@ async function start({ length, lines }) {
   };
 
   async function run() {
-    const values = await letters(audio.subarray(0, filled));
-    if (!aligner.add(window++ ? values.subarray(CONTEXT * CLASSES) : values)) throw new Error('The lyrics do not fit the song');
+    const skip = window++ ? CONTEXT : 0;
+    const values = (await letters(audio.subarray(0, filled))).subarray(skip * CLASSES);
+    const quiet = Array.from({ length: values.length / CLASSES }, (_, i) => {
+      const from = (skip + i) * 320;
+      return isQuiet(audio.subarray(from, Math.min(filled, from + 400)).reduce((sum, x) => sum + x * x, 0) / 400);
+    });
+    if (!aligner.add(values, quiet)) throw new Error('The lyrics do not fit the song');
     audio.copyWithin(0, STEP);
     filled = Math.max(0, filled - STEP);
     if (aligner.done) {
       const all = aligner.finish();
       if (!all) throw new Error('The lyrics do not fit the song');
-      show(all);
+      const corrected = aligner.corrected(all);
+      if (corrected) postMessage({ type: 'lines', first: 0, lines: corrected });
+      else show(all);
     } else show(aligner.settled());
   }
 
