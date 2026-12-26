@@ -8,6 +8,8 @@ const PRIOR = 3; // cost of each second between a line's timestamp and its start
 // often leave out repeats: the lines around one would stretch over it.
 const SKIP = 5;
 const FIT = -2.6; // mean score of the words below which lyrics without timestamps are taken for another song's
+const DOUBT = -1.6; // mean score below which timestamps may be wrong, so the lyrics are also tried without them
+const GAIN = 0.3; // and by how much that must improve it for them to be ignored
 const LARGEST = 1e8; // frames x letters that lyrics without timestamps may take, at two bytes each
 const FLOOR = -12; // log-probabilities are raised to this, so one bad frame cannot rule out a path
 const STRETCH = 2, SLACK = 2; // a line lasts at most SLACK seconds + STRETCH x its length at the song's median pace
@@ -38,6 +40,14 @@ export function createQuiet() {
     return level < loud - 60 - QUIET;
   };
 }
+
+const mean = (found) => {
+  const words = found.flat();
+  return words.reduce((sum, word) => sum + word.score, 0) / words.length;
+};
+
+/** Whether the first lines suggest that the lyrics and their timestamps are the song's. */
+export const seemRight = (found) => mean(found) >= FIT;
 
 // The lines with their timestamps moved by however far most of them were out, or null if they were about right. Lines
 // such as "la la la" fit in many places, so they have no say.
@@ -80,7 +90,7 @@ export function createAligner(lines, frames, classes) {
   // Only the states a finished path could be in are visited and stored.
   let steps = new Uint8Array(timed ? 65536 : frames * states), used = 0;
   const rowStart = [], rowLow = [], values = [], hushed = [], pieces = [];
-  let expired = 0, opened = 0, low = 0, time = 0;
+  let expired = 0, opened = 0, low = 0, time = 0, fits = true;
 
   const step = (state, at) => steps[rowStart[at] + state - rowLow[at]];
 
@@ -118,12 +128,21 @@ export function createAligner(lines, frames, classes) {
     return found;
   }
 
+  // The same audio again, for other timestamps or none.
+  function retry(others) {
+    if (others[0].time === null && frames * count > LARGEST) return null;
+    const again = createAligner(others, frames, classes);
+    for (const [probabilities, quiet] of pieces) again.add(probabilities, quiet);
+    return again.finish();
+  }
+
   return {
     get done() { return time >= frames; },
 
-    /** Adds frames of `classes` values each, and whether each is quiet. False if the lyrics cannot fit the audio. */
+    /** Adds frames of `classes` values each, and whether each is quiet. */
     add(probabilities, quiet) {
       pieces.push([probabilities, quiet]);
+      if (!fits) return void (time += probabilities.length / classes);
       const begin = time, stop = Math.min(frames, begin + probabilities.length / classes);
       for (; time < stop; time++) {
         const previousLow = low;
@@ -136,7 +155,11 @@ export function createAligner(lines, frames, classes) {
         const high = Math.min(states - 1, 2 * opened);
         rowStart.push(used);
         rowLow.push(low);
-        if (low > high) return false;
+        if (low > high) {
+          fits = false;
+          time = stop;
+          return;
+        }
 
         const at = (time - begin) * classes, row = probabilities.slice(at, at + classes);
         values.push(row);
@@ -186,28 +209,34 @@ export function createAligner(lines, frames, classes) {
         // Only now, as this frame could still be reached from a letter sung until the last one.
         for (let state = previousLow; state < low; state++) score[state] = IMPOSSIBLE;
       }
-      return true;
     },
 
     /** Every line, once all the audio is in. Null if the lyrics cannot fit it, or do not seem to be the song's. */
     finish() {
-      if (time !== frames) return null;
+      if (time < frames || !fits) return null;
       const state = score[states - 1] >= score[states - 2] ? states - 1 : states - 2;
       if (score[state] <= IMPOSSIBLE / 2) return null;
-      const found = trace(state, time, lines.length), words = found.flat();
-      return timed || words.reduce((sum, word) => sum + word.score, 0) >= FIT * words.length ? found : null;
+      const found = trace(state, time, lines.length);
+      return timed || mean(found) >= FIT ? found : null;
     },
 
-    /** Every line again, if the timestamps turn out to be early or late as a whole. Otherwise null. */
-    corrected(found) {
-      const moved = timed && correct(lines, found);
-      if (!moved) return null;
-      const again = createAligner(moved, frames, classes);
-      return pieces.every(([probabilities, quiet]) => again.add(probabilities, quiet)) ? again.finish() : null;
+    /**
+     * `finish`, but allowing for wrong timestamps: { found, moved, ignored }. `moved` is whether they were all early or late,
+     * and `ignored` whether they fit so badly that `found` comes from the audio alone.
+     */
+    settle() {
+      const first = this.finish(), shifted = first && timed && correct(lines, first);
+      const again = shifted && retry(shifted), found = again || first;
+      if (timed && !(found && mean(found) >= DOUBT)) {
+        const free = retry(lines.map(({ words }) => ({ time: null, words })));
+        if (free && !(found && mean(free) < mean(found) + GAIN)) return { found: free, moved: false, ignored: true };
+      }
+      return { found, moved: !!again, ignored: false };
     },
 
     /** The first lines, as far as every path that is still possible agrees on them. */
     settled() {
+      if (!fits) return [];
       let live = [];
       for (let state = 0; state < states; state++) if (score[state] > IMPOSSIBLE / 2) live.push(state);
       let at = time;

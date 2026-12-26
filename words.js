@@ -34,8 +34,8 @@ export function split(text) {
 
 /**
  * `show(line, words)` gets each line's index and its words, [{ text, latin, start, end, letters }]. Lines come in order, and all
- * of them again if the timestamps turn out to be early or late as a whole. Lyrics without timestamps go to `replace(lines, words)`
- * instead, once: only the lines that are sung, now [{ time, text }], and the words of each. `measure(speed)` gets seconds of
+ * of them again if the timestamps turn out to be early or late as a whole. Lyrics without timestamps, or whose timestamps are
+ * wrong, go to `replace(lines, words)` instead, once: only the lines that are sung, now [{ time, text }], and the words of each. `measure(speed)` gets seconds of
  * audio aligned a second.
  */
 export function createWordSync(show, measure = () => {}, replace = () => {}) {
@@ -81,7 +81,7 @@ export function createWordSync(show, measure = () => {}, replace = () => {}) {
         if (data.type === 'lines') {
           const found = data.lines.map((times, i) => (
             wanted[data.first + i].words.map(({ text, latin }, k) => ({ text, latin, ...times[k] }))));
-          if (timed) found.forEach((words, i) => show(wanted[data.first + i].index, words));
+          if (timed && !data.ignored) found.forEach((words, i) => show(wanted[data.first + i].index, words));
           else {
             // After a break, a line shows shortly before it is sung.
             replace(found.map(([{ start, afterBreak }], i) => (

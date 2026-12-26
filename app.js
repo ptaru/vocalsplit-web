@@ -101,7 +101,7 @@ const wordSync = createWordSync((line, words) => lyrics.time(line, words), (spee
   wordSpeed = speed;
   render();
 }, (lines, words) => {
-  // Lyrics that had no timestamps. The current line comes first, as breaks open up around it.
+  // Lyrics that had no timestamps, or wrong ones. The current line comes first, as breaks open up around it.
   onScreen = lines;
   lyrics.set(lines);
   lyrics.update(player.time);
