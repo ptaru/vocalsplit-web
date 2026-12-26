@@ -18,6 +18,9 @@ function sung({ start, end, letters }, time) {
   return (area(time + reach) - area(time - reach)) / (2 * reach);
 }
 
+// By the first letter, as dir="auto" would skip words with a direction of their own.
+const direction = (text) => (/^\P{L}*[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC]/u.test(text) ? 'rtl' : 'ltr');
+
 export function createLyrics(element, { seek }) {
   let lines = [], rows = [], active = -1, now = 0, browsedAt = -BROWSE, settle = 0;
   let given = []; // the lines given to `set`, without the breaks added here
@@ -72,14 +75,31 @@ export function createLyrics(element, { seek }) {
     const { text, latin, words } = lines[i];
     const spans = [];
     // Spaces stay outside the words, which would swallow them.
-    const timed = (key) => words.flatMap((word, k) => {
-      const content = word[key] ?? word.text, element = document.createElement('span');
-      element.className = 'word';
-      element.textContent = content.trim();
-      spans.push({ element, word });
-      const space = key === 'latin' ? k + 1 < words.length : /\s$/.test(content);
-      return space ? [element, ' '] : [element];
-    });
+    const timed = (key) => {
+      const base = rows[i].dir, pieces = [];
+      let run = null, space = '';
+      words.forEach((word, k) => {
+        const content = word[key] ?? word.text, element = document.createElement('span');
+        element.className = 'word';
+        element.dir = direction(content);
+        element.textContent = content.trim();
+        spans.push({ element, word });
+        // Neighbours that run against the line, such as English in Arabic, stay in their own order.
+        const joins = run?.dir === element.dir;
+        if (joins) run.append(space, element);
+        else {
+          pieces.push(space);
+          run = element.dir === base ? null : document.createElement('span');
+          if (run) {
+            run.dir = element.dir;
+            run.append(element);
+          }
+          pieces.push(run ?? element);
+        }
+        space = (key === 'latin' ? k + 1 < words.length : /\s$/.test(content)) ? ' ' : '';
+      });
+      return [...pieces, space];
+    };
     const original = words ? timed('text') : [text || ' '];
     const parts = !latin ? original
       : [['latin', words ? timed('latin') : [latin]], ['original', original]].map(([name, content]) => {
@@ -109,6 +129,7 @@ export function createLyrics(element, { seek }) {
     const row = document.createElement('button');
     // Always takes up its space, so lines do not jump.
     row.className = 'gap';
+    row.dir = element.classList.contains('rtl') ? 'rtl' : 'ltr';
     row.setAttribute('aria-label', 'Instrumental break');
     row.append(...Array.from({ length: 3 }, () => document.createElement('span')));
     return row;
@@ -161,10 +182,16 @@ export function createLyrics(element, { seek }) {
         lines = [{ time: 0, at: 0, text: '' }, ...(lines[0].text ? lines : lines.slice(1))];
       }
       element.classList.toggle('plain', !timed);
+      // The whole song keeps to one side, whichever way most of its lines run.
+      const written = lines.filter(({ text }) => text);
+      element.classList.toggle('rtl', written.filter(({ text }) => direction(text) === 'rtl').length > written.length / 2);
       rows = lines.map((line) => {
         const { text } = line;
         const row = timed && !text ? gapRow() : document.createElement(timed ? 'button' : 'div');
-        if (!timed || text) row.textContent = text || ' ';
+        if (!timed || text) {
+          row.textContent = text || ' ';
+          row.dir = direction(text);
+        }
         if (timed) row.onclick = () => {
           resume();
           seek(line.at);

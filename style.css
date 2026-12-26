@@ -94,13 +94,14 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;
 #lyrics > button { opacity: var(--fade); color: #fff0; text-shadow: 0 0 var(--blur) #fff;
   transform: scale(.95); transform-origin: left; transition: opacity .38s ease-in-out,
   color .38s ease-in-out, text-shadow .38s ease-in-out, transform .38s ease-in-out; }
+#lyrics.rtl > * { text-align: right; transform-origin: right; }
 #lyrics > button.current { opacity: 1; transform: none; transition: transform .38s ease-in-out; }
 #lyrics > button.current, #lyrics > button.sharp,
 #lyrics.browsing > button { color: #fff; text-shadow: 0 0 0 #fff0; }
 #lyrics.browsing > button:not(.current) { opacity: .72; }
 #lyrics > button.gap:not(.current), #lyrics > button.gap:last-child { opacity: 0; }
 /* Clipped to size, as scaling can blur the edge. */
-.gap span { display: inline-block; width: .416em; height: .416em; margin-right: .1em; vertical-align: .15em;
+.gap span { display: inline-block; width: .416em; height: .416em; margin-inline-end: .1em; vertical-align: .15em;
   background: currentColor; opacity: calc(.35 + .65 * var(--filled, 0));
   clip-path: circle(calc(.13em + .078em * var(--filled, 0))); transition: opacity .12s linear, clip-path .12s linear; }
 #lyrics .latin, #lyrics .original { display: block; }
@@ -119,10 +120,11 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;
 #lyrics > button.timed { --unsung: .45; }
 #lyrics > button.current.timed { transition: transform .38s ease-in-out, --unsung .38s ease-in-out; }
 .word { display: inline-block; max-width: 100%; }
-.current .word { --edge: calc(var(--sung, 0) * (100% + .35em)); padding: .4em .06em; margin: -.4em -.06em;
-  -webkit-mask-image: linear-gradient(90deg, #000 calc(var(--edge) - .35em), rgb(0 0 0 / var(--unsung)) var(--edge));
-  mask-image: linear-gradient(90deg, #000 calc(var(--edge) - .35em), rgb(0 0 0 / var(--unsung)) var(--edge));
+.current .word { --edge: calc(var(--sung, 0) * (100% + .35em)); --sweep: 90deg; padding: .4em .06em; margin: -.4em -.06em;
+  -webkit-mask-image: linear-gradient(var(--sweep), #000 calc(var(--edge) - .35em), rgb(0 0 0 / var(--unsung)) var(--edge));
+  mask-image: linear-gradient(var(--sweep), #000 calc(var(--edge) - .35em), rgb(0 0 0 / var(--unsung)) var(--edge));
   translate: 0 calc(-.04em * var(--sung, 0) * (2 - var(--sung, 0))); }
+.current .word[dir=rtl] { --sweep: -90deg; }
 @media (prefers-contrast: more) { #lyrics > button.timed { --unsung: .65; } }
 @media (prefers-reduced-motion) { .current .word { translate: none; } }
 #lyrics .latin .word:first-child::first-letter { text-transform: uppercase; }
