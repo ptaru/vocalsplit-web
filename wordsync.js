@@ -1,5 +1,5 @@
 // Finds when each word is sung, while the vocals are still being separated.
-import { createAligner, createQuiet } from './align.js';
+import { createAligner, createQuiet, seemRight } from './align.js';
 import { CLASSES, FRAMES, WINDOW, createLetters } from './letters.js';
 
 const STEP = 102400, CONTEXT = 160; // samples between windows, and the frames each shares with the one before
@@ -74,16 +74,19 @@ async function start({ length, lines }) {
       const from = (skip + i) * 320;
       return isQuiet(audio.subarray(from, Math.min(filled, from + 400)).reduce((sum, x) => sum + x * x, 0) / 400);
     });
-    if (!aligner.add(values, quiet)) throw new Error('The lyrics do not fit the song');
+    aligner.add(values, quiet);
     audio.copyWithin(0, STEP);
     filled = Math.max(0, filled - STEP);
     if (aligner.done) {
-      const all = aligner.finish();
-      if (!all) throw new Error('The lyrics do not fit the song');
-      const corrected = aligner.corrected(all);
-      if (corrected) postMessage({ type: 'lines', first: 0, lines: corrected });
-      else show(all);
-    } else if (lines[0].time !== null) show(aligner.settled()); // else they could be anywhere until the song is over
+      const { found, moved, ignored } = aligner.settle();
+      if (!found) throw new Error('The lyrics do not fit the song');
+      if (moved || ignored) postMessage({ type: 'lines', first: 0, lines: found, ignored });
+      else show(found);
+    } else if (lines[0].time !== null) { // else they could be anywhere until the song is over
+      const settled = aligner.settled();
+      // With wrong timestamps they still could be.
+      if (settled.length && seemRight(settled)) show(settled);
+    }
   }
 
   return async (input) => {
