@@ -5,9 +5,20 @@ const LETTERS = new Map([..."aienoutsrmkldghybpwcvjzf'qx"].map((letter, i) => [l
 const UNKNOWN = 28;
 // What NFKD leaves alone.
 const LATIN = { ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', đ: 'd', ð: 'd', þ: 'th', ł: 'l', ı: 'i', '’': "'", '‘': "'", 'ʼ': "'" };
+// Arabic (with Persian and Urdu) and Hebrew mostly leave out their vowels, which is enough to find a word but no help in
+// singing it, so these are never shown. The same as Apple's Any-Latin, which VidCore uses.
+const CONSONANTS = new Map(Object.entries({
+  a: 'اٵ\u064E\u064B\u05B2\u05B7\u05B8', i: '\u0650\u064D\u05B4', u: '\u064F\u064C\u05BB', e: 'ې\u05B0\u05B1\u05B5\u05B6', o: '\u05B3\u05B9',
+  b: 'بٻב', p: 'پפף', t: 'تةطٹټٽתט', th: 'ثٺٿ', j: 'جڄ', ch: 'چڇ', h: 'حهہۃەהח', kh: 'خ', d: 'دضڈډڊڏד', dh: 'ذڌڍ', r: 'رڑړڙר',
+  z: 'زظזצץ', zh: 'ژږ', s: 'سصښסש', sh: 'ش', gh: 'غ', f: 'ف', ph: 'ڦ', v: 'ڤۋ', q: 'قק', k: 'كکڪכך', g: 'گګڳג', ng: 'ڭ', l: 'لל',
+  m: 'مמם', n: 'نڃڱڻڼנן', w: 'وו', y: 'يىیי', ay: 'ۍ', ww: 'װ', wy: 'ױ', yy: 'ײ', ai: 'ے', bh: 'ڀ', dz: 'ځ', ts: 'څ', "'": 'אע׳',
+}).flatMap(([latin, letters]) => [...letters].map((letter) => [letter, latin])));
 
 export function spell(word) {
-  const plain = word.toLowerCase().normalize('NFKD').replace(/[ßæœøđðþłı’‘ʼ]/g, (letter) => LATIN[letter]);
+  const plain = word.toLowerCase().normalize('NFKD').replace(/[ßæœøđðþłı’‘ʼ]/g, (letter) => LATIN[letter])
+    // A vowel mark and its long letter are one sound.
+    .replace(/(\u064E)ا|(\u0650)ي|(\u064F)و/g, '$1$2$3')
+    .replace(/[\u0590-\u05FF\u0600-\u06FF]/g, (letter) => CONSONANTS.get(letter) ?? '');
   const ids = [...plain].map((letter) => LETTERS.get(letter)).filter(Boolean);
   return ids.length ? ids : [UNKNOWN];
 }
