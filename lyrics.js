@@ -18,8 +18,10 @@ function sung({ start, end, letters }, time) {
   return (area(time + reach) - area(time - reach)) / (2 * reach);
 }
 
+const RTL = '\\u0590-\\u08FF\\uFB1D-\\uFDFF\\uFE70-\\uFEFC';
+const BEGINS_RTL = new RegExp(`^\\P{L}*[${RTL}]`, 'u'), HAS_RTL = new RegExp(`[${RTL}]`), HAS_LTR = new RegExp(`(?![${RTL}])\\p{L}`, 'u');
 // By the first letter, as dir="auto" would skip words with a direction of their own.
-const direction = (text) => (/^\P{L}*[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC]/u.test(text) ? 'rtl' : 'ltr');
+const direction = (text) => (BEGINS_RTL.test(text) ? 'rtl' : 'ltr');
 
 export function createLyrics(element, { seek }) {
   let lines = [], rows = [], active = -1, now = 0, browsedAt = -BROWSE, settle = 0;
@@ -182,15 +184,16 @@ export function createLyrics(element, { seek }) {
         lines = [{ time: 0, at: 0, text: '' }, ...(lines[0].text ? lines : lines.slice(1))];
       }
       element.classList.toggle('plain', !timed);
-      // The whole song keeps to one side, whichever way most of its lines run.
+      // The whole song keeps to one side, whichever way most of its lines run, and lines that mix directions run that way too.
       const written = lines.filter(({ text }) => text);
-      element.classList.toggle('rtl', written.filter(({ text }) => direction(text) === 'rtl').length > written.length / 2);
+      const main = written.filter(({ text }) => direction(text) === 'rtl').length > written.length / 2 ? 'rtl' : 'ltr';
+      element.classList.toggle('rtl', main === 'rtl');
       rows = lines.map((line) => {
         const { text } = line;
         const row = timed && !text ? gapRow() : document.createElement(timed ? 'button' : 'div');
         if (!timed || text) {
           row.textContent = text || ' ';
-          row.dir = direction(text);
+          row.dir = HAS_RTL.test(text) && HAS_LTR.test(text) ? main : direction(text);
         }
         if (timed) row.onclick = () => {
           resume();
