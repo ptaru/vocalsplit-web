@@ -13,7 +13,7 @@ There is nothing to build or install.
 ## License
 
 - **Code:** [Apache 2.0](LICENSE)
-- **Vocal separation network** (`models/separator.bin`): [Apache 2.0](models/LICENSE)
-- **WordSync** (`models/wordsync.bin`): [Apache 2.0](models/WORDSYNC-LICENSE)
+- **Vocal separation network** (`models/vocalsplit.weightpack`): [Apache 2.0](models/VOCALSPLIT-LICENSE)
+- **WordSync** (`models/wordsync.weightpack`): [Apache 2.0](models/WORDSYNC-LICENSE)
 - **Readings in `pinyin.js`:** from [Unicode's data](UNICODE-LICENSE)
 - **Songs in `example/`:** [CC BY-NC-SA](example/README.md)

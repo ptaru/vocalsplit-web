@@ -1,7 +1,7 @@
 VocalSplit
 Copyright 2026 Tarun (ptaru)
 
-separator.bin is based on SC-Former Small from Music-Source-Separation-Training
+vocalsplit.weightpack is based on SC-Former Small from Music-Source-Separation-Training
 (https://github.com/ZFTurbo/Music-Source-Separation-Training) by Roman Solovyev and others,
 used under the following licence:
 

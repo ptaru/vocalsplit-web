@@ -1,4 +1,4 @@
-// WebGPU runtime for VocalSplit. Weights: see models/LICENSE.
+// WebGPU runtime for VocalSplit. Weights: see models/VOCALSPLIT-NOTICE.
 // Tensors are [freq][time][channels / 4] of vec4. Dispatches are recorded once and replayed per chunk.
 
 import { finished } from './gpu.js';

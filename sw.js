@@ -28,7 +28,7 @@ addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
   // worker.js caches the weights.
-  if (request.method !== 'GET' || url.origin !== location.origin || /\.(bin|wav)$/.test(url.pathname)) return;
+  if (request.method !== 'GET' || url.origin !== location.origin || /\.(weightpack|wav)$/.test(url.pathname)) return;
   const answer = fetch(request);
   event.waitUntil(answer.then(async (response) => {
     const copy = response.status === 200 && response.clone();
