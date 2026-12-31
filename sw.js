@@ -2,8 +2,8 @@
 const CACHE = 'vocalsplit-page';
 // What the page needs to start. The rest is saved when used.
 const FILES = ['./', 'style.css', 'manifest.webmanifest', 'icons/180.png', 'icons/192.png',
-  'align.js', 'app.js', 'audio.js', 'bar.js', 'blur.js', 'dsp.js', 'engine.js', 'export.js', 'guide.js', 'karaoke.js',
-  'letters.js', 'lrclib.js', 'lyrics.js', 'tags.js', 'unpack.js', 'weights.js', 'words.js', 'wordsync.js',
+  'align.js', 'app.js', 'audio.js', 'bar.js', 'blur.js', 'dsp.js', 'engine.js', 'export.js', 'gpu.js', 'guide.js', 'held.js',
+  'karaoke.js', 'letters.js', 'lrclib.js', 'lyrics.js', 'tags.js', 'unpack.js', 'voices.js', 'weights.js', 'words.js', 'wordsync.js',
   'worker.js'];
 
 // Cloudflare redirects about.html to about, and browsers refuse saved redirects.

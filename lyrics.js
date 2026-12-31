@@ -1,3 +1,5 @@
+import { isBacking } from './words.js';
+
 const FOCUS = 0.28; // height of the current line, as a fraction
 const REST = 0.5; // seconds from a line's last word to the dots of a break
 const BROWSE = 3000; // ms after scrolling before following again
@@ -18,14 +20,70 @@ function sung({ start, end, letters }, time) {
   return (area(time + reach) - area(time - reach)) / (2 * reach);
 }
 
+// A word sung for much longer than others of its length, as far as is known by then, swells letter by letter.
+const LONG = [[1, 2], [0.65, 2.3]]; // at least so many seconds, and times the usual: shorter ones must stand out more
+const PACE = 0.078; // usual seconds a letter, until enough of the song is known. A word counts as 1.5 letters more
+const usual = ({ letters }) => letters.length + 1.5;
+const WAVE = 0.65; // share of the word that each letter swells for
+// Scripts whose letters join up move a word at a time.
+const JOINED = /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gurmukhi}\p{Script=Mongolian}]/u;
+const clusters = globalThis.Intl?.Segmenter && new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+// Moves the letters of a long word, and fills them. Each has its own mask, as one over the word would cut off the glow.
+function swell(element, word, time) {
+  const all = [...element.children], size = parseFloat(getComputedStyle(element).fontSize);
+  if (!element.offsetWidth) return; // the other spelling is showing
+  const width = all.reduce((sum, letter) => sum + letter.offsetWidth, 0) / size - 2 * PAD * all.length;
+  const edge = sung(word, time) * (width + 0.35), length = word.end - word.start;
+  const strength = Math.min(1, 0.5 + (length - 1) / 3); // all of it from 2.5 seconds
+  let left = 0;
+  all.forEach((letter, i) => {
+    const wide = letter.offsetWidth / size - 2 * PAD;
+    const from = all.length > 1 ? (1 - WAVE) * i / (all.length - 1) : (1 - WAVE) / 2;
+    const at = Math.min(1, Math.max(0, ((time - word.start) / length - from) / WAVE));
+    const swell = strength * Math.min(1, 1.2 / wide) * Math.sin(Math.PI * at) ** 2; // wide ones would run into others
+    letter.style.setProperty('--edge', `${PAD + edge - left}em`);
+    letter.style.setProperty('--glow', strength * Math.min(1, Math.max(0, (edge - left) / (wide + 0.35))));
+    letter.style.setProperty('--swell', swell);
+    letter.style.setProperty('--aside', swell * ((left + wide / 2) / width - 0.5));
+    left += wide;
+  });
+}
+const PAD = 0.6; // em around each letter for its glow, as in style.css
+
 const RTL = '\\u0590-\\u08FF\\uFB1D-\\uFDFF\\uFE70-\\uFEFC';
 const BEGINS_RTL = new RegExp(`^\\P{L}*[${RTL}]`, 'u'), HAS_RTL = new RegExp(`[${RTL}]`), HAS_LTR = new RegExp(`(?![${RTL}])\\p{L}`, 'u');
 // By the first letter, as dir="auto" would skip words with a direction of their own.
 const direction = (text) => (BEGINS_RTL.test(text) ? 'rtl' : 'ltr');
 
+// When all of a line's words are over, if they are known. The last to end can be before the brackets that end the line, as those can be
+// sung over it. A line shown whole lasts as long as its words would.
+const over = ({ words, alone }) => {
+  if (!words) return undefined;
+  const end = Math.max(...words.map(({ end = 0 }) => end));
+  return alone === null ? end : alone + end - words[0].start;
+};
+
+/**
+ * Sets when each line shows, `at`: from its timestamp, but not before the last one's words are over, nor after its own first word.
+ * A line with an `alone` time shows then, whatever its words say.
+ */
+export function place(lines) {
+  let until = 0, next = Infinity;
+  for (const line of lines) {
+    // After a break, a line only shows once it is about to be sung.
+    line.at = line.alone ?? Math.max(line.time, until, line.words?.[0].afterBreak ? line.words[0].start - 1 : 0);
+    // A lead line can outlast the backing vocals after it.
+    until = Math.max(line.backing ? until : 0, over(line) ?? 0);
+  }
+  for (const line of [...lines].reverse()) line.at = next = Math.min(next, line.at, line.alone ?? line.words?.[0].start ?? Infinity);
+}
+
 export function createLyrics(element, { seek }) {
   let lines = [], rows = [], active = -1, now = 0, browsedAt = -BROWSE, settle = 0;
   let given = []; // the lines given to `set`, without the breaks added here
+  let lit = new Set(); // the rows being sung
+  const later = new Map(); // better times for lines that were being sung when they came
 
   for (const type of ['touchstart', 'touchmove', 'wheel']) {
     element.addEventListener(type, browse, { passive: true });
@@ -57,14 +115,27 @@ export function createLyrics(element, { seek }) {
     });
   }
 
+  // Whether words of line `i` are being sung. A line stays lit until its last word is over, as singers can begin the next one early,
+  // and backing vocals are sung over the lead.
+  const isLit = (i) => i === active || (i < active && over(lines[i]) > now);
+
   // Words as they are sung, or dots during a break.
   function fill(time) {
-    const row = rows[active];
-    // The line before stays lit until its last word is over, as singers can begin the next one early.
-    const isOver = !(lines[active - 1]?.words?.at(-1).end > time);
-    if (active > 0) rows[active - 1].classList.toggle('current', !isOver);
-    for (const { element, word } of [...(isOver ? [] : lines[active - 1].spans), ...(lines[active]?.spans ?? [])]) {
-      element.style.setProperty('--sung', sung(word, time));
+    const row = rows[active], places = [...lines.keys()].filter(isLit), bright = new Set(places.map((i) => rows[i]));
+    for (const old of lit) if (!bright.has(old)) old.classList.remove('current', 'holding');
+    lit = bright;
+    for (const i of places) {
+      rows[i].classList.add('current');
+      // The rest of its line fades while a word is held over a later one of the same voice.
+      // Not while brackets after it are still being sung.
+      const words = lines[i].words ?? [], held = words.findIndex((word) => word.held);
+      const holding = held >= 0 && words.slice(held + 1).every(({ whole, end }) => whole || end <= time) && lines.slice(i + 1, active + 1).some(({ backing }) => !backing);
+      rows[i].classList.toggle('holding', holding);
+      if (holding) rows[i].classList.add('held-over');
+      for (const { element, word } of lines[i].spans ?? []) {
+        element.style.setProperty('--sung', sung(word, time));
+        if (word.isLong) swell(element, word, time);
+      }
     }
     if (!row?.classList.contains('gap') || !lines[active + 1]) return;
     const progress = (time - lines[active].at) / (lines[active + 1].at - lines[active].at);
@@ -74,7 +145,7 @@ export function createLyrics(element, { seek }) {
   }
 
   function draw(i) {
-    const { text, latin, words } = lines[i];
+    const { text, latin } = lines[i], words = lines[i].alone === null ? lines[i].words : undefined;
     const spans = [];
     // Spaces stay outside the words, which would swallow them.
     const timed = (key) => {
@@ -82,10 +153,21 @@ export function createLyrics(element, { seek }) {
       let run = null, space = '';
       words.forEach((word, k) => {
         const content = word[key] ?? word.text, element = document.createElement('span');
-        element.className = 'word';
+        element.className = word.held ? 'word held' : 'word';
         element.dir = direction(content);
         element.textContent = content.trim();
-        spans.push({ element, word });
+        if (word.isLong) {
+          element.classList.add('long');
+          const letters = clusters && element.dir === 'ltr' && !JOINED.test(content) ? [...clusters.segment(content.trim())].map(({ segment }) => segment) : [content.trim()];
+          element.replaceChildren(...letters.map((text) => {
+            const letter = document.createElement('span');
+            letter.className = 'letter';
+            letter.textContent = text;
+            return letter;
+          }));
+        }
+        if (word.whole) element.style.setProperty('--sung', 1); // bright as soon as the line is
+        else spans.push({ element, word });
         // Neighbours that run against the line, such as English in Arabic, stay in their own order.
         const joins = run?.dir === element.dir;
         if (joins) run.append(space, element);
@@ -113,18 +195,20 @@ export function createLyrics(element, { seek }) {
       });
     rows[i].replaceChildren(...parts);
     rows[i].classList.toggle('timed', !!words);
+    // Or it could be read out letter by letter.
+    if (words?.some(({ isLong }) => isLong)) rows[i].setAttribute('aria-label', text);
+    else rows[i].removeAttribute('aria-label');
     lines[i].spans = words && spans;
   }
 
-  // A line shows from its timestamp, but not before the last one's words are over, nor after its own first word.
-  function place() {
-    let over = 0, next = Infinity;
-    lines.forEach((line) => {
-      // After a break, a line only shows once it is about to be sung.
-      line.at = Math.max(line.time, over, line.words?.[0].afterBreak ? line.words[0].start - 1 : 0);
-      over = line.words?.at(-1).end ?? 0;
-    });
-    for (const line of [...lines].reverse()) line.at = next = Math.min(next, line.at, line.words?.[0].start ?? Infinity);
+  function markLong(words) {
+    const paces = given.flatMap((line) => line.words ?? []).filter(({ whole }) => !whole).map((word) => (word.end - word.start) / usual(word)).sort((a, b) => a - b);
+    const pace = paces.length < 20 ? PACE : paces[paces.length >> 1];
+    for (const word of words) {
+      if (word.whole) continue;
+      const length = word.end - word.start;
+      word.isLong = LONG.some(([seconds, times]) => length >= seconds && length >= times * pace * usual(word));
+    }
   }
 
   function gapRow() {
@@ -142,12 +226,12 @@ export function createLyrics(element, { seek }) {
   function addBreak(i) {
     const marked = lines[i - 1]?.text === '' ? lines[i - 1] : null, before = lines[marked ? i - 2 : i - 1];
     if (before && !before.words) return;
-    const time = before ? before.words.at(-1).end + REST : 0;
+    const time = before ? over(before) + REST : 0;
     if (marked) {
       marked.time = time;
       return;
     }
-    const line = { time, at: time, text: '', found: true }, row = gapRow(), next = rows[i];
+    const line = { time, at: time, text: '', found: true, alone: null }, row = gapRow(), next = rows[i];
     row.onclick = () => {
       resume();
       seek(line.at);
@@ -172,16 +256,34 @@ export function createLyrics(element, { seek }) {
     if (row) element.scrollTo({ top: row.offsetTop - element.clientHeight * FOCUS, behavior });
   }
 
+  function retime(index, words, alone) {
+    const line = given[index], i = lines.indexOf(line);
+    line.words = words;
+    line.alone = alone;
+    markLong(words);
+    draw(i);
+    if (words[0].afterBreak && alone === null) addBreak(i);
+    else if (lines[i - 1]?.found && i - 1 > active) {
+      // Better times have closed the gap.
+      lines.splice(i - 1, 1);
+      rows.splice(i - 1, 1)[0].remove();
+      focus();
+    }
+    place(lines);
+  }
+
   return {
     set(next) {
-      given = lines = (next ?? []).map((line) => ({ ...line, at: line.time }));
+      later.clear();
+      given = lines = (next ?? []).map((line) => ({ ...line, at: line.time, backing: isBacking(line.text), alone: null }));
+      lit = new Set();
       active = -1;
       now = 0;
       resume();
       const timed = lines.length > 0 && lines[0].time !== null;
       // The wait for the first line is a break too.
       if (timed && lines[0].time > 0) {
-        lines = [{ time: 0, at: 0, text: '' }, ...(lines[0].text ? lines : lines.slice(1))];
+        lines = [{ time: 0, at: 0, text: '', alone: null }, ...(lines[0].text ? lines : lines.slice(1))];
       }
       element.classList.toggle('plain', !timed);
       // The whole song keeps to one side, whichever way most of its lines run, and lines that mix directions run that way too.
@@ -212,9 +314,13 @@ export function createLyrics(element, { seek }) {
       let next = -1;
       while (next + 1 < lines.length && lines[next + 1].at <= time) next++;
       if (next === active) return fill(time);
-      for (const row of [rows[active - 1], rows[active]]) row?.classList.remove('current');
-      rows[next]?.classList.add('current');
+      rows[next]?.classList.remove('held-over');
       active = next;
+      for (const [index, [words, alone]] of later) {
+        if (isLit(lines.indexOf(given[index]))) continue;
+        later.delete(index);
+        retime(index, words, alone);
+      }
       focus();
       fill(time);
       if (performance.now() - browsedAt >= BROWSE) follow('smooth');
@@ -229,21 +335,13 @@ export function createLyrics(element, { seek }) {
       });
     },
 
-    // When each word of a line is sung: [{ text, latin, start, end, letters, afterBreak }].
-    // Lines already begun keep their first times.
-    time(index, words) {
-      const line = given[index], i = lines.indexOf(line);
-      if (line.words && Math.min(line.at, line.words[0].start, words[0].start) <= now) return;
-      line.words = words;
-      draw(i);
-      if (words[0].afterBreak) addBreak(i);
-      else if (lines[i - 1]?.found && i - 1 > active) {
-        // Better times have closed the gap.
-        lines.splice(i - 1, 1);
-        rows.splice(i - 1, 1)[0].remove();
-        focus();
-      }
-      place();
+    // When each word of a line is sung: [{ text, latin, start, end, letters, afterBreak }]. If `alone` is a time, the line shows whole
+    // from then on instead, without lighting up each word. Words that are `whole` are bright as soon as the line is.
+    // A line that is being sung keeps its first times until it is not, so that its words do not jump.
+    time(index, words, alone = null) {
+      later.delete(index);
+      if (given[index].words && isLit(lines.indexOf(given[index]))) later.set(index, [words, alone]);
+      else retime(index, words, alone);
     },
 
     // Line heights have changed.

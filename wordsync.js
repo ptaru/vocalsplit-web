@@ -1,8 +1,8 @@
 // Finds when each word is sung, while the vocals are still being separated.
-import { createAligner, createQuiet, seemRight } from './align.js';
-import { CLASSES, FRAMES, WINDOW, createLetters } from './letters.js';
+import { createQuiet } from './align.js';
+import { CTX_FRAMES, FRAMES, STEP_FRAMES, WINDOW, createLetters } from './letters.js';
+import { createVoices, haveVoices } from './voices.js';
 
-const STEP = 102400, CONTEXT = 160; // samples between windows, and the frames each shares with the one before
 const UP = 160, DOWN = 441; // 44.1 to 16 kHz
 
 /** Resamples to 16 kHz as the audio arrives. */
@@ -56,55 +56,76 @@ export function createResampler(length) {
 
 async function start({ length, lines }) {
   const resampler = createResampler(length);
-  const frames = Math.max(0, Math.floor((resampler.total - 400) / 320) + 1);
-  const letters = await createLetters();
-  const aligner = createAligner(lines, frames, CLASSES), isQuiet = createQuiet();
-  const audio = new Float32Array(WINDOW); // from the start of the next window
-  let filled = 0, received = 0, window = 0, shown = 0, busy = 0, waiting = [];
+  const frames = resampler.total < 400 ? 0 : Math.floor((resampler.total - 400) / 320) + 1;
+  const letters = await createLetters(haveVoices(lines));
+  const voices = createVoices(lines, frames), isQuiet = createQuiet();
+  const audio = new Float32Array(WINDOW); // from winStart
+  const vocals = new Float32Array(resampler.total);
+  let filled = 0, received = 0, winStart = 0, emitted = 0, windowCount = 0, heard = 0, busy = 0, waiting = [];
+  const shown = []; // the words of each line as last sent, and whether they are sure, in JSON
 
-  const show = (all) => {
-    if (all.length > shown) postMessage({ type: 'lines', first: shown, lines: all.slice(shown) });
-    shown = Math.max(shown, all.length);
+  // Sends the lines whose words are new or have changed, as later ones and the whole song can do.
+  // Only the whole song's are judged.
+  const show = (found, ignored = false, sure = [], offset = 0) => {
+    const lines = [];
+    found.forEach((words, i) => {
+      const text = words?.length ? JSON.stringify([words, sure[i] ?? null]) : undefined;
+      if (!text || (text === shown[i] && !ignored)) return;
+      shown[i] = text;
+      lines.push([i, words, sure[i] ?? null]);
+    });
+    if (lines.length) postMessage({ type: 'lines', lines, ignored, offset });
   };
 
   async function run() {
-    const skip = window++ ? CONTEXT : 0;
-    const values = (await letters(audio.subarray(0, filled))).subarray(skip * CLASSES);
-    const quiet = Array.from({ length: values.length / CLASSES }, (_, i) => {
+    windowCount++;
+    const startFrame = winStart / 320;
+    const skip = emitted - startFrame;
+    const remaining = frames - emitted;
+    const isLast = received >= length && startFrame + FRAMES >= frames;
+    const take = isLast ? Math.min(remaining, FRAMES - skip) : Math.min(remaining, STEP_FRAMES);
+    const full = await letters(audio.subarray(0, filled));
+    const width = full.length / FRAMES;
+    const squares = Array.from({ length: take }, (_, i) => {
       const from = (skip + i) * 320;
-      return isQuiet(audio.subarray(from, Math.min(filled, from + 400)).reduce((sum, x) => sum + x * x, 0) / 400);
+      return audio.subarray(from, Math.min(filled, from + 400)).reduce((sum, x) => sum + x * x, 0) / 400;
     });
-    aligner.add(values, quiet);
-    audio.copyWithin(0, STEP);
-    filled = Math.max(0, filled - STEP);
-    if (aligner.done) {
-      const { found, moved, ignored } = aligner.settle();
+    voices.add(full.subarray(skip * width, (skip + take) * width), squares.map(isQuiet), squares);
+    emitted += take;
+    const nextStartFrame = Math.max(0, emitted - CTX_FRAMES);
+    const advance = (nextStartFrame - startFrame) * 320;
+    audio.copyWithin(0, advance);
+    filled = Math.max(0, filled - advance);
+    winStart = nextStartFrame * 320;
+    if (voices.done) {
+      const { found, ignored, sure, offset } = voices.settle(vocals);
       if (!found) throw new Error('The lyrics do not fit the song');
-      if (moved || ignored) postMessage({ type: 'lines', first: 0, lines: found, ignored });
-      else show(found);
-    } else if (lines[0].time !== null) { // else they could be anywhere until the song is over
-      const settled = aligner.settled();
-      // With wrong timestamps they still could be.
-      if (settled.length && seemRight(settled)) show(settled);
+      show(found, ignored, sure, offset);
+    } else {
+      const found = voices.early();
+      if (found) show(found);
     }
   }
 
   return async (input) => {
-    const began = performance.now(), before = window;
+    const began = performance.now(), before = windowCount;
     received += input.length;
-    waiting = waiting.concat(resampler.add(input));
-    while (waiting.length && !aligner.done) {
+    const added = resampler.add(input);
+    vocals.set(added, heard);
+    heard += added.length;
+    waiting = waiting.concat(added);
+    while (waiting.length && !voices.done) {
       const take = waiting.splice(0, WINDOW - filled);
       audio.set(take, filled);
       filled += take.length;
       if (filled === WINDOW) await run();
     }
-    while (received >= length && !aligner.done) await run();
+    while (received >= length && !voices.done) await run();
     busy += (performance.now() - began) / 1000;
     // Audio aligned for each second of work, without the waits for vocals.
-    const covered = Math.min(length / 44100, (window * STEP + CONTEXT * 320) / 16000);
-    if (window > before) postMessage({ type: 'speed', speed: covered / busy });
-    if (aligner.done) postMessage({ type: 'done' });
+    const covered = Math.min(length / 44100, emitted * 0.02);
+    if (windowCount > before) postMessage({ type: 'speed', speed: covered / busy });
+    if (voices.done) postMessage({ type: 'done' });
   };
 }
 

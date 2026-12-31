@@ -1,6 +1,7 @@
 // WebGPU runtime for VocalSplit. Weights: see models/LICENSE.
 // Tensors are [freq][time][channels / 4] of vec4. Dispatches are recorded once and replayed per chunk.
 
+import { finished } from './gpu.js';
 import { toHalf } from './weights.js';
 
 const HEADS = 8, DIM_HEAD = 64, INNER4 = (HEADS * DIM_HEAD) / 4;
@@ -234,6 +235,8 @@ const POINTWISE_CONFIGS = {
   '2x4-sg': { nx: 2, nc: 4, build: POINTWISE_SG, wg: wgSG },
 };
 
+const TUNE_ROUNDS = 4, TUNE_MS = 25; // for each run
+
 async function tunePointwise(device, prelude, f16, hasSubgroups) {
   const candidates = f16
     ? (hasSubgroups ? ['2x8', '2x4', '4x4', '2x8-smem', '2x8-sg'] : ['2x8', '2x4', '4x4', '2x8-smem'])
@@ -253,84 +256,70 @@ async function tunePointwise(device, prelude, f16, hasSubgroups) {
   const weight = device.createBuffer({ size: maxCo * maxCi * 16 * bytes, usage });
   const bias = device.createBuffer({ size: maxCo * 4 * bytes, usage });
   const dst = device.createBuffer({ size: maxPos * maxCo * 4 * bytes, usage });
-  const uniforms = shapes.map(() => device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }));
-  const hasTS = device.features.has('timestamp-query');
-  const set = hasTS ? device.createQuerySet({ type: 'timestamp', count: 2 }) : null;
-  const resolve = hasTS ? device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : null;
-  const readback = hasTS ? device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : null;
-  let best = candidates[0], bestMs = Infinity;
+  const uniforms = [];
   try {
-    for (const name of candidates) {
+    const trials = candidates.map((name) => {
       const { nx, nc, build, wg } = POINTWISE_CONFIGS[name];
       const module = device.createShaderModule({ code: prelude + build(nx, nc, 'none') });
       const pipe = device.createComputePipeline({ layout: 'auto', compute: { module } });
-      const runs = shapes.map((s, i) => {
+      const runs = shapes.map((s) => {
         const across = Math.ceil(s.positions / nx), cTiles = Math.ceil(s.co / nc);
-        device.queue.writeBuffer(uniforms[i], 0, new Uint32Array([across * cTiles, s.positions, s.ci, s.co, 0, 0, 1]));
+        const uniform = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        uniforms.push(uniform);
+        device.queue.writeBuffer(uniform, 0, new Uint32Array([across * cTiles, s.positions, s.ci, s.co, 0, 0, 1]));
         const group = device.createBindGroup({
           layout: pipe.getBindGroupLayout(0),
-          entries: [uniforms[i], src, weight, bias, dst].map((buffer, binding) => ({ binding, resource: { buffer } })),
+          entries: [uniform, src, weight, bias, dst].map((buffer, binding) => ({ binding, resource: { buffer } })),
         });
         const [wgX, wgY] = wg(across, cTiles);
         return { group, wgX, wgY, reps: s.reps };
       });
-      const submit = (timed) => {
-        const enc = device.createCommandEncoder();
-        const pass = enc.beginComputePass(timed && hasTS ? { timestampWrites: { querySet: set, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : undefined);
-        pass.setPipeline(pipe);
-        for (const r of runs) {
-          pass.setBindGroup(0, r.group);
-          for (let k = 0; k < r.reps; k++) pass.dispatchWorkgroups(r.wgX, r.wgY);
-        }
-        pass.end();
-        if (timed && hasTS) {
-          enc.resolveQuerySet(set, 0, 2, resolve, 0);
-          enc.copyBufferToBuffer(resolve, 0, readback, 0, 16);
-        }
-        device.queue.submit([enc.finish()]);
-      };
-      submit(false);
-      await device.queue.onSubmittedWorkDone();
-      let ms;
-      if (hasTS) {
-        submit(true);
-        await readback.mapAsync(GPUMapMode.READ);
-        const t = new BigUint64Array(readback.getMappedRange());
-        ms = Number(t[1] - t[0]) / 1e6;
-        readback.unmap();
-      } else {
-        const t0 = performance.now();
-        submit(true);
-        await device.queue.onSubmittedWorkDone();
-        ms = performance.now() - t0;
+      return { name, pipe, runs, ms: Infinity };
+    });
+    // Not GPU timestamps: Safari's can be those of the submission before, which credits each tile with another's time.
+    const time = async ({ pipe, runs }, repeats) => {
+      const enc = device.createCommandEncoder(), pass = enc.beginComputePass();
+      pass.setPipeline(pipe);
+      for (const r of runs) {
+        pass.setBindGroup(0, r.group);
+        for (let k = 0; k < r.reps * repeats; k++) pass.dispatchWorkgroups(r.wgX, r.wgY);
       }
-      if (ms < bestMs) { bestMs = ms; best = name; }
+      pass.end();
+      const t0 = performance.now();
+      device.queue.submit([enc.finish()]);
+      await finished(device, device.queue.onSubmittedWorkDone());
+      return performance.now() - t0;
+    };
+    // Compiles the shaders, and finds how much work is long enough for a clock that counts in milliseconds.
+    let quickest = Infinity;
+    for (const trial of trials) quickest = Math.min(quickest, await time(trial, 1));
+    const repeats = Math.max(1, Math.min(16, Math.round(TUNE_MS / Math.max(quickest, 1))));
+    // The best of a few rounds, as other work only slows a tile down. After the first, only those that are close.
+    let left = trials;
+    for (let round = 0; round < TUNE_ROUNDS && left.length > 1; round++) {
+      for (const trial of left) trial.ms = Math.min(trial.ms, await time(trial, repeats));
+      const fastest = Math.min(...left.map(({ ms }) => ms));
+      left = left.filter(({ ms }) => ms <= fastest * 1.2);
     }
+    return left.reduce((a, b) => (b.ms < a.ms ? b : a)).name;
   } finally {
     src.destroy();
     weight.destroy();
     bias.destroy();
     dst.destroy();
     for (const u of uniforms) u.destroy();
-    set?.destroy();
-    resolve?.destroy();
-    readback?.destroy();
   }
-  return best;
 }
 
-// General convolution, tiled along time. Output rows may be strided and interleaved.
+// General convolution, tiled along time.
 const CONV = (NX, NC) => { const { eachX, eachC, convProducts, declare } = tileKit(NX, NC); return header(
-  ['count', 'w', 'ci', 'co', 'kh', 'kw', 'stride', 'padY', 'padX', 'inY', 'inRows',
-    'outY', 'outStride', 'outPhase', 'outCrop', 'outRows', 'hasBias'],
+  ['count', 'w', 'ci', 'co', 'kh', 'kw', 'stride', 'padY', 'padX', 'inY', 'inRows', 'outY', 'hasBias'],
   [['src', 'V'], ['weight', 'M'], ['bias', 'V'], ['dst', 'V', 'read_write']]) + main(`
   let across = (p.w + ${NX - 1}u) / ${NX}u;
   let tiles = (p.co + ${NC - 1}u) / ${NC}u;
   let x0 = (n % across) * ${NX}u;
   let c0 = ((n / across) % tiles) * ${NC}u;
   let row = n / (across * tiles);
-  let y = i32(row * p.outStride + p.outPhase) - i32(p.outCrop);
-  if (y < 0 || y >= i32(p.outRows)) { return; }
   let taps = p.kh * p.kw;
   ${eachC((j) => `let w${j} = min(c0 + ${j}u, p.co - 1u) * p.ci * taps;`)}
   ${declare}
@@ -351,34 +340,61 @@ const CONV = (NX, NC) => { const { eachX, eachC, convProducts, declare } = tileK
   ${eachC((j) => `if (c0 + ${j}u < p.co) {
     var b = V(0.0);
     if (p.hasBias == 1u) { b = bias[c0 + ${j}u]; }
-    ${eachX((i) => `if (x0 + ${i}u < p.w) { dst[((p.outY + u32(y)) * p.w + x0 + ${i}u) * p.co + c0 + ${j}u] = o${i}${j} + b; }`)}
+    ${eachX((i) => `if (x0 + ${i}u < p.w) { dst[((p.outY + row) * p.w + x0 + ${i}u) * p.co + c0 + ${j}u] = o${i}${j} + b; }`)}
   }`)}`); };
 
-// Depthwise (1, K) convolution.
-const DEPTHWISE = header(['count', 'w', 'c', 'k', 'inY'],
-  [['src', 'V'], ['weight', 'V'], ['bias', 'V'], ['dst', 'V', 'read_write']]) + main(`
-  let c = n % p.c;
-  let x = (n / p.c) % p.w;
-  let row = n / (p.c * p.w);
-  var sum = vec4f(bias[c]);
-  for (var j = 0u; j < p.k; j++) {
-    let sx = i32(x + j) - i32(p.k / 2u);
-    if (sx < 0 || sx >= i32(p.w)) { continue; }
-    sum += vec4f(weight[c * p.k + j]) * vec4f(src[((p.inY + row) * p.w + u32(sx)) * p.c + c]);
+// Transposed convolution along frequency. Its phases are more output channels, so they share the loads:
+// block cc is channel block cc % co of phase cc / co.
+const UPSAMPLE = (NX, NC) => { const { eachX, eachC, declare } = tileKit(NX, NC); return header(
+  ['count', 'w', 'ci', 'co', 'kernel', 'stride', 'padY', 'inY', 'inRows', 'outY', 'crop', 'outRows'],
+  [['src', 'V'], ['weight', 'M'], ['bias', 'V'], ['dst', 'V', 'read_write']]) + main(`
+  let across = (p.w + ${NX - 1}u) / ${NX}u;
+  let all = p.co * p.stride;
+  let tiles = (all + ${NC - 1}u) / ${NC}u;
+  let x0 = (n % across) * ${NX}u;
+  let c0 = ((n / across) % tiles) * ${NC}u;
+  let row = n / (across * tiles);
+  ${eachX((i) => `let r${i} = min(x0 + ${i}u, p.w - 1u) * p.ci;`)}
+  ${declare}
+  for (var i = 0u; i < p.kernel; i++) {
+    let sy = i32(row + i) - i32(p.padY);
+    if (sy < 0 || sy >= i32(p.inRows)) { continue; }
+    let line = (p.inY + u32(sy)) * p.w * p.ci;
+    ${eachC((j) => `let w${j} = min(c0 + ${j}u, all - 1u) * p.ci * p.kernel + i;`)}
+    for (var k = 0u; k < p.ci; k++) {
+      ${eachX((i) => `let a${i} = src[line + r${i} + k];`)}
+      ${eachC((j) => `{ let m = weight[w${j} + k * p.kernel]; ${range(NX).map((i) => `o${i}${j} += m * a${i};`).join(' ')} }`)}
+    }
   }
-  dst[n] = V(sum);`);
+  ${eachC((j) => `{
+    let cc = c0 + ${j}u;
+    let y = i32(row * p.stride + cc / p.co) - i32(p.crop);
+    if (cc < all && y >= 0 && y < i32(p.outRows)) {
+      let b = bias[cc];
+      ${eachX((i) => `if (x0 + ${i}u < p.w) { dst[((p.outY + u32(y)) * p.w + x0 + ${i}u) * p.co + cc % p.co] = o${i}${j} + b; }`)}
+    }
+  }`)}`); };
 
-// Channel LayerNorm.
-const LAYERNORM = header(['count', 'c'], [['src', 'V'], ['dst', 'V', 'read_write']]) + main(`
-  var sum = 0.0;
-  for (var k = 0u; k < p.c; k++) { sum += dot(vec4f(src[n * p.c + k]), vec4f(1.0)); }
-  let mean = sum / f32(p.c * 4u);
+// Depthwise convolution over 3 frames, then channel LayerNorm. A thread does all C channel blocks of a position.
+const DEPTHWISE_NORM = (C) => header(['count', 'w', 'inY'],
+  [['src', 'V'], ['weight', 'V'], ['bias', 'V'], ['dst', 'V', 'read_write']]) + main(`
+  let x = n % p.w;
+  let at = (p.inY * p.w + n) * ${C}u;
+  let hasLeft = x > 0u; let hasRight = x + 1u < p.w;
+  let left = select(at, at - ${C}u, hasLeft); let right = select(at, at + ${C}u, hasRight);
+  var v: array<vec4f, ${C}>;
+  var sum = vec4f(0.0);
+  for (var c = 0u; c < ${C}u; c++) {
+    v[c] = vec4f(bias[c]) + vec4f(weight[c * 3u + 1u]) * vec4f(src[at + c])
+      + vec4f(weight[c * 3u]) * select(vec4f(0.0), vec4f(src[left + c]), hasLeft)
+      + vec4f(weight[c * 3u + 2u]) * select(vec4f(0.0), vec4f(src[right + c]), hasRight);
+    sum += v[c];
+  }
+  let mean = dot(sum, vec4f(1.0)) / ${C * 4}.0;
   var sq = 0.0;
-  for (var k = 0u; k < p.c; k++) { let d = vec4f(src[n * p.c + k]) - mean; sq += dot(d, d); }
-  let scale = inverseSqrt(sq / f32(p.c * 4u) + 1e-6);
-  for (var k = 0u; k < p.c; k++) {
-    dst[n * p.c + k] = V((vec4f(src[n * p.c + k]) - mean) * scale);
-  }`);
+  for (var c = 0u; c < ${C}u; c++) { let d = v[c] - mean; sq += dot(d, d); }
+  let scale = inverseSqrt(sq / ${C * 4}.0 + 1e-6);
+  for (var c = 0u; c < ${C}u; c++) { dst[n * ${C}u + c] = V((v[c] - mean) * scale); }`);
 
 // RMS norm over channels, with an optional gamma.
 const RMSNORM = header(['count', 'c', 'hasGamma'],
@@ -556,43 +572,41 @@ const C = ${3 * INNER4 + HEADS / 4}u;
   qkv[at4] = V(qv * vec4f(cosine[at * I + i]) + rot * vec4f(sine[at * I + i]));`);
 
 // Two passes through a score buffer: 7x faster than one on the A19 Pro.
-// scores: [sequence x head][query][key block of 4]
-const SCORES = header(['count', 'w', 'h', 'alongFreq'],
+// scores: [sequence x head][query][key block of 4]. Each thread computes NQ queries x 8 keys, sharing the loads.
+const KEYS = range(8), KEY_BLOCKS = range(2);
+const SCORES = (NQ) => { const QUERIES = range(NQ); return header(['count', 'w', 'h', 'alongFreq'],
   [['qkv', 'V'], ['scores', 'V', 'read_write']]) + `
 const I = ${INNER4}u;
 const D = ${DIM_HEAD / 4}u;
 const C = ${3 * INNER4 + HEADS / 4}u;
 ` + main(`
-  var len = p.w; var other = p.h;
-  if (p.alongFreq == 1u) { len = p.h; other = p.w; }
+  var len = p.w;
+  if (p.alongFreq == 1u) { len = p.h; }
   let blocks = (len + 3u) / 4u;
-  let q0 = (n % blocks) * 4u;
-  let k0 = ((n / blocks) % blocks) * 4u;
-  let group = n / (blocks * blocks);
+  let across = (len + ${NQ - 1}u) / ${NQ}u;
+  let down = (len + 7u) / 8u;
+  let q0 = (n % across) * ${NQ}u;
+  let k0 = ((n / across) % down) * 8u;
+  let group = n / (across * down);
   let head = group % ${HEADS}u;
   let seq = group / ${HEADS}u;
   var base = seq * p.w; var step = 1u;
   if (p.alongFreq == 1u) { base = seq; step = p.w; }
-  var q: vec4u; var k: vec4u;
-  for (var i = 0u; i < 4u; i++) {
-    q[i] = (base + min(q0 + i, len - 1u) * step) * C + head * D;
-    k[i] = (base + min(k0 + i, len - 1u) * step) * C + I + head * D;
-  }
-  var s0 = V(0.0); var s1 = V(0.0); var s2 = V(0.0); var s3 = V(0.0);
+  ${QUERIES.map((i) => `let qAt${i} = (base + min(q0 + ${i}u, len - 1u) * step) * C + head * D;`).join('\n  ')}
+  ${KEYS.map((i) => `let kAt${i} = (base + min(k0 + ${i}u, len - 1u) * step) * C + I + head * D;`).join('\n  ')}
+  ${QUERIES.map((i) => KEY_BLOCKS.map((b) => `var s${i}${b} = V(0.0);`).join(' ')).join('\n  ')}
   for (var d = 0u; d < D; d++) {
-    let keys = M(qkv[k.x + d], qkv[k.y + d], qkv[k.z + d], qkv[k.w + d]);
-    s0 += qkv[q.x + d] * keys;
-    s1 += qkv[q.y + d] * keys;
-    s2 += qkv[q.z + d] * keys;
-    s3 += qkv[q.w + d] * keys;
+    ${KEY_BLOCKS.map((b) => `let keys${b} = M(${range(4).map((i) => `qkv[kAt${b * 4 + i} + d]`).join(', ')});`).join('\n    ')}
+    ${QUERIES.map((i) => `{ let q = qkv[qAt${i} + d]; ${KEY_BLOCKS.map((b) => `s${i}${b} += q * keys${b};`).join(' ')} }`).join('\n    ')}
   }
   // Mask keys past the end.
-  let valid = vec4u(k0, k0 + 1u, k0 + 2u, k0 + 3u) < vec4u(len);
   let none = V(-10000.0);
-  if (q0 < len) { scores[(group * len + q0) * blocks + k0 / 4u] = select(none, s0, valid); }
-  if (q0 + 1u < len) { scores[(group * len + q0 + 1u) * blocks + k0 / 4u] = select(none, s1, valid); }
-  if (q0 + 2u < len) { scores[(group * len + q0 + 2u) * blocks + k0 / 4u] = select(none, s2, valid); }
-  if (q0 + 3u < len) { scores[(group * len + q0 + 3u) * blocks + k0 / 4u] = select(none, s3, valid); }`);
+  ${KEY_BLOCKS.map((b) => `let valid${b} = k0 + vec4u(${range(4).map((i) => `${b * 4 + i}u`).join(', ')}) < vec4u(len);`).join('\n  ')}
+  ${QUERIES.map((i) => `if (q0 + ${i}u < len) {
+    let at = (group * len + q0 + ${i}u) * blocks + k0 / 4u;
+    scores[at] = select(none, s${i}0, valid0);
+    if (k0 / 4u + 1u < blocks) { scores[at + 1u] = select(none, s${i}1, valid1); }
+  }`).join('\n  ')}`); };
 
 // 4 threads share score loads and exp().
 const APPLY = header(['quads', 'w', 'h', 'alongFreq'],
@@ -717,13 +731,15 @@ const IDFT = header(['count', 'c', 't', 'k'],
   }
   dst[n] = V(sum);`);
 
-export const KERNEL_NAMES = () => new Map([[SCORES, 'attention'], [APPLY, 'attention'], [ROPE, 'rope'], [PACK, 'pack'], [DEPTHWISE, 'depthwise'], [LAYERNORM, 'layernorm'],
+export const KERNEL_NAMES = () => new Map([[APPLY, 'attention'], [ROPE, 'rope'], [PACK, 'pack'],
+  ...DIMS.slice(1).map((c) => [DEPTHWISE_NORM(c / 4), 'depthwise+norm']),
   [RMSNORM, 'rmsnorm'], [RMSNORM_SG, 'rmsnorm'], [STATS, 'stats'], [TOTAL, 'total'], [GROUPNORM, 'groupnorm'], [GELU, 'gelu'], [ADD, 'add'],
   [ADD_ROWS, 'addrows'], [GLU, 'glu'], [MASK, 'mask'], [DFT, 'dft'], [IDFT, 'idft']]);
 
 export function kernelName(engine, names, row) {
   if (engine.pointwiseShaders.has(row.code)) return 'conv 1x1';
   if (row.code === engine.convShader) return `conv ${row.params[4]}x${row.params[5]}`;
+  if (row.code === engine.upsampleShader) return `upsample ${row.params[4]}x1`;
   return names.get(row.code) ?? 'attention';
 }
 
@@ -737,7 +753,7 @@ export async function createEngine(adapter, frames, weights, index, debug = fals
   const hasSubgroups = adapter.features.has('subgroups');
   const features = f16 ? ['shader-f16'] : [];
   if (hasSubgroups) features.push('subgroups');
-  if ((debug === 'profile' || !preferredTile) && adapter.features.has('timestamp-query')) features.push('timestamp-query');
+  if (debug === 'profile' && adapter.features.has('timestamp-query')) features.push('timestamp-query');
   const device = await adapter.requestDevice({ requiredFeatures: features });
   const bytes = f16 ? 2 : 4; // per value
   const prelude = `${f16 ? 'enable f16;\n' : ''}${hasSubgroups ? 'enable subgroups;\n' : ''}alias F = ${f16 ? 'f16' : 'f32'};
@@ -752,14 +768,18 @@ alias M = mat4x4<F>;`;
     tileConfig = await tunePointwise(device, prelude, f16, hasSubgroups);
     tuneMs = Math.round(performance.now() - t0);
   }
-  const { nx: tileX, nc: tileC, build: buildPointwise, wg: pointwiseWg } = POINTWISE_CONFIGS[tileConfig];
-  const pointwiseShader = buildPointwise(tileX, tileC, 'none');
-  const pointwiseGeluShader = buildPointwise(tileX, tileC, 'gelu');
-  const pointwiseAddInplaceShader = buildPointwise(tileX, tileC, 'add_inplace');
-  const pointwiseAddSrcShader = buildPointwise(tileX, tileC, 'add_src');
-  const pointwiseShaders = new Set([pointwiseShader, pointwiseGeluShader, pointwiseAddInplaceShader, pointwiseAddSrcShader]);
-  const convTileC = f16 ? 8 : 4;
-  const convShader = CONV(2, convTileC);
+  const pointwiseShaders = new Set();
+  // The tuned tile, unless its 4 lanes would be wider than the output and some idle.
+  const pointwiseTile = (co, epilogue) => {
+    const tuned = POINTWISE_CONFIGS[tileConfig];
+    const { nx, nc, build, wg } = tuned.build === POINTWISE_SG && co < 4 * tuned.nc ? POINTWISE_CONFIGS[tileConfig.replace('-sg', '')] : tuned;
+    const shader = build(nx, nc, epilogue);
+    pointwiseShaders.add(shader);
+    return { nx, nc, wg, shader };
+  };
+  const convTileC = f16 ? 8 : 4, scoreQueries = f16 ? 8 : 4; // fp32 values take twice the registers
+  const scoresShader = SCORES(scoreQueries);
+  const convShader = CONV(2, convTileC), upsampleShader = UPSAMPLE(2, convTileC);
 
   let allocated = 0;
   const makeBuffer = (size, usage) => {
@@ -787,6 +807,17 @@ alias M = mat4x4<F>;`;
       cache.set(name, upload(f16 ? slice : Float32Array.from(slice, widen)));
     }
     return cache.get(name);
+  };
+  // The weights or biases of all phases of an upsampling convolution, one after another.
+  const phases = (name, stride) => {
+    const parts = range(stride).map((phase) => {
+      const entry = index[`${name}.${phase}`];
+      if (!entry) throw new Error(`missing weight ${name}.${phase}`);
+      return new Uint16Array(weights, entry[0], entry[1]);
+    });
+    const all = new Uint16Array(stride * parts[0].length);
+    parts.forEach((part, phase) => all.set(part, phase * part.length));
+    return upload(f16 ? all : Float32Array.from(all, widen));
   };
   const dummy = upload(new Float32Array(16));
   // Buffers are assigned after recording, from tensor lifetimes.
@@ -855,25 +886,19 @@ alias M = mat4x4<F>;`;
 
   function conv(src, out, weight, bias, o = {}) {
     const { kh = 1, kw = 1, stride = 1, padY = 0, padX = 0, inY = 0, inRows = src.h,
-      outY = 0, outStride = 1, phase = 0, crop = 0, outRows = out.h,
-      rows = Math.floor((inRows + 2 * padY - kh) / stride) + 1, epilogue = 'none', residual = null } = o;
+      outY = 0, rows = Math.floor((inRows + 2 * padY - kh) / stride) + 1, epilogue = 'none', residual = null } = o;
     const buffers = [src.buf, W(weight), bias ? W(bias) : dummy, out.buf];
-    const plain = kh === 1 && kw === 1 && stride === 1 && !padY && !padX && outStride === 1 && !crop;
+    const plain = kh === 1 && kw === 1 && stride === 1 && !padY && !padX;
     if (plain) {
-      const positions = Math.min(rows, outRows) * src.w;
-      let shader = pointwiseShader;
-      if (epilogue === 'gelu') shader = pointwiseGeluShader;
-      else if (epilogue === 'add_inplace') shader = pointwiseAddInplaceShader;
-      else if (epilogue === 'add_src') {
-        shader = pointwiseAddSrcShader;
-        buffers.push(residual.buf);
-      }
-      const across = Math.ceil(positions / tileX), cTiles = Math.ceil(out.c / tileC);
+      const positions = rows * src.w;
+      const { nx, nc, wg, shader } = pointwiseTile(out.c, epilogue);
+      if (epilogue === 'add_src') buffers.push(residual.buf);
+      const across = Math.ceil(positions / nx), cTiles = Math.ceil(out.c / nc);
       run(shader, [across * cTiles, positions, src.c, out.c, inY * src.w,
-        outY * src.w, bias ? 1 : 0], buffers, pointwiseWg(across, cTiles));
+        outY * src.w, bias ? 1 : 0], buffers, wg(across, cTiles));
     } else {
       run(convShader, [rows * Math.ceil(src.w / 2) * Math.ceil(out.c / convTileC), src.w, src.c, out.c, kh, kw, stride, padY, padX,
-        inY, inRows, outY, outStride, phase, crop, outRows, bias ? 1 : 0], buffers);
+        inY, inRows, outY, bias ? 1 : 0], buffers);
     }
     return out;
   }
@@ -952,7 +977,7 @@ alias M = mat4x4<F>;`;
     const blocks = Math.ceil(length / 4);
     const quads = blocks * HEADS * other;
     const scores = { buf: alloc(HEADS * other * length * blocks * 4) };
-    run(SCORES, [blocks * blocks * HEADS * other, x.w, x.h, axis], [qkv.buf, scores.buf]);
+    run(scoresShader, [Math.ceil(length / scoreQueries) * Math.ceil(length / 8) * HEADS * other, x.w, x.h, axis], [qkv.buf, scores.buf]);
     run(APPLY, [quads, x.w, x.h, axis], [scores.buf, qkv.buf, o.buf], [Math.ceil(quads / 16), 1]);
     release(scores.buf, qkv.buf);
     const y = pointwise(o, x.c * 4, `${name}.to_out`, false, { epilogue: 'add_src', residual: x });
@@ -994,7 +1019,7 @@ alias M = mat4x4<F>;`;
     bands.forEach((b, i) => {
       const name = `${prefix}.SDlayer.convs.${i}`;
       conv(x, full, `${name}.weight`, `${name}.bias`, { kh: b.kernel, stride: b.stride, padY: b.padY,
-        inY: b.start, inRows: b.cur, outY: at, outRows: b.rows, rows: b.rows });
+        inY: b.start, inRows: b.cur, outY: at, rows: b.rows });
       b.at = at;
       at += b.rows;
     });
@@ -1002,14 +1027,13 @@ alias M = mat4x4<F>;`;
     bands.forEach((b, i) => {
       for (let layer = 0; layer < 3; layer++) {
         const name = `${prefix}.conv_modules.${i}.layers.${layer}`;
-        const a = tensor(b.rows, T, full.c);
-        run(DEPTHWISE, [b.rows * T * full.c, T, full.c, 3, b.at],
-          [full.buf, W(`${name}.dw.weight`), W(`${name}.dw.bias`), a.buf]);
-        const n = unary(LAYERNORM, a, [b.rows * T, a.c]);
+        const n = tensor(b.rows, T, full.c);
+        run(DEPTHWISE_NORM(full.c), [b.rows * T, T, b.at],
+          [full.buf, W(`${name}.dw.weight`), W(`${name}.dw.bias`), n.buf]);
         const h = pointwise(n, cout * 4, `${name}.pw1`, true, { epilogue: 'gelu' });
         conv(h, full, `${name}.pw2.weight`, `${name}.pw2.bias`,
-          { rows: b.rows, outY: b.at, outRows: b.rows, epilogue: 'add_inplace' });
-        release(a.buf, n.buf, h.buf);
+          { rows: b.rows, outY: b.at, epilogue: 'add_inplace' });
+        release(n.buf, h.buf);
       }
       gelu(full, b.at, b.rows);
     });
@@ -1060,12 +1084,10 @@ alias M = mat4x4<F>;`;
     STRIDES.forEach((stride, i) => {
       const kernel = KERNELS[i], rows = lengths[i], top = Math.floor((kernel - 1) / 2);
       const crop = Math.floor(Math.abs(origins[i] - rows * stride) / 2);
-      for (let phase = 0; phase < stride; phase++) {
-        const name = `${prefix}.1.up_convs.${i}`;
-        conv(gated, out, `${name}.weight.${phase}`, `${name}.bias.${phase}`, { kh: kernel,
-          padY: top, inY, inRows: rows, rows, outY, outStride: stride, phase, crop,
-          outRows: origins[i] });
-      }
+      const name = `${prefix}.1.up_convs.${i}`;
+      run(upsampleShader, [rows * Math.ceil(T / 2) * Math.ceil((out.c * stride) / convTileC), T, gated.c, out.c,
+        kernel, stride, top, inY, rows, outY, crop, origins[i]],
+      [gated.buf, phases(`${name}.weight`, stride), phases(`${name}.bias`, stride), out.buf]);
       inY += rows;
       outY += origins[i];
     });
@@ -1089,7 +1111,7 @@ alias M = mat4x4<F>;`;
     tuneMs,
     taps,
     convShader,
-    pointwiseShader,
+    upsampleShader,
     pointwiseShaders,
     destroy: () => device.destroy(),
     // GPU ms per dispatch.
@@ -1145,7 +1167,7 @@ alias M = mat4x4<F>;`;
         const submitted = performance.now();
         device.queue.submit([encoder.finish()]);
         if (!timing) continue;
-        await device.queue.onSubmittedWorkDone();
+        await finished(device, device.queue.onSubmittedWorkDone());
         const ms = performance.now() - submitted;
         // Too few steps to judge by.
         if (end - start >= 8) slowest = Math.max(slowest, ms / (end - start));
@@ -1153,7 +1175,7 @@ alias M = mat4x4<F>;`;
         else if (ms > SUBMISSION_MS) size = Math.max(size >> 1, 4);
       }
       if (timing) batch = Math.max(4, Math.min(MAX_BATCH, Math.floor(SUBMISSION_MS / slowest)));
-      await staging.mapAsync(GPUMapMode.READ);
+      await finished(device, staging.mapAsync(GPUMapMode.READ));
       const out = new Float32Array(staging.getMappedRange().slice(0));
       staging.unmap();
       return out;

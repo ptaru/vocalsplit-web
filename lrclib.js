@@ -1,7 +1,12 @@
-// Lyrics from lrclib.net: at most two requests a song, one at a time, and cached.
+// Lyrics from lrclib.net: at most two searches a song, one at a time, and cached.
 
 const SEARCH = 'https://lrclib.net/api/search';
 const RETRY_MISS = 7 * 24 * 3600e3;
+const TRIES = 4; // for each search, when LRCLIB is busy
+const FULL = 0.75; // share of the best coverage below which lyrics leave out part of the song
+const PATIENCE = 3000; // ms before untimed lyrics show while a search for timed ones goes on
+const OTHERS = 5; // at most this many other sets of timestamps are kept
+const CACHE = 'lyrics3:'; // raise this when other lyrics would be chosen
 
 let retryAfter = 0;
 let queue = Promise.resolve();
@@ -30,10 +35,13 @@ function describe(tags, filename) {
     : { title: clean(parts[0]), artist: tags.artist ?? '', album: '' };
 }
 
-// Prefers timed lyrics, then the artist, then the closest length.
+// How many stretches of ten seconds have a line that begins in them.
+const coverage = (lyrics) => new Set(parse(lyrics).filter(({ text }) => text).map(({ time }) => Math.floor(time / 10))).size;
+
+// Prefers timed lyrics, then the artist, then those that don't leave out part of the song, then the closest length.
 function best(records, song, duration) {
   const title = key(song.title), album = key(song.album), artists = names(song.artist);
-  let found = null;
+  const matches = [];
   for (const record of records) {
     if (record.instrumental || !(record.syncedLyrics || record.plainLyrics)) continue;
     if (key(clean(record.trackName ?? '')) !== title) continue;
@@ -43,24 +51,65 @@ function best(records, song, duration) {
     const sameAlbum = album !== '' && key(record.albumName) === album;
     // The less else agrees, the closer the length must be.
     if (!(gap <= (credited ? 5 : sameAlbum ? 4 : 2))) continue;
-    const rank = [record.syncedLyrics ? 0 : 1, credited ? 0 : 1, gap];
-    const better = !found || rank.some((v, i) => v < found.rank[i]
-      && rank.slice(0, i).every((w, j) => w === found.rank[j]));
-    if (better) found = { rank, record };
+    matches.push({ record, gap, tier: (record.syncedLyrics ? 0 : 2) + (credited ? 0 : 1), covered: coverage(record.syncedLyrics ?? '') });
   }
-  return found && { synced: found.record.syncedLyrics, plain: found.record.plainLyrics };
+  const tier = Math.min(...matches.map((match) => match.tier)), equal = matches.filter((match) => match.tier === tier);
+  const most = Math.max(...equal.map(({ covered }) => covered));
+  const [found, ...rest] = equal.filter(({ covered }) => covered >= FULL * most).sort((a, b) => a.gap - b.gap);
+  if (!found) return null;
+  const { syncedLyrics: synced, plainLyrics: plain } = found.record;
+  return { synced, plain, others: synced ? otherTimes(synced, rest.map(({ record }) => record.syncedLyrics)) : [] };
 }
 
-async function search(query, signal) {
-  if (Date.now() < retryAfter) throw new Error('LRCLIB asked us to wait');
-  const response = await fetch(`${SEARCH}?${new URLSearchParams(query)}`, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
-  });
-  if (response.status === 429 || response.status === 503) {
-    retryAfter = Date.now() + 1000 * (Number(response.headers.get('Retry-After')) || 60);
+// The timestamps that other copies of the same lines have, as those of the chosen one may be wrong.
+function otherTimes(synced, copies) {
+  const sung = (lyrics) => parse(lyrics).filter(({ text }) => text);
+  const own = sung(synced), kept = [own.map(({ time }) => time)];
+  for (const copy of copies) {
+    const lines = sung(copy);
+    if (lines.length !== own.length || kept.length > OTHERS) continue;
+    if (lines.filter(({ text }, i) => key(text) === key(own[i].text)).length < 0.8 * own.length) continue;
+    const times = lines.map(({ time }) => time);
+    if (!kept.some((known) => known.every((time, i) => Math.abs(time - times[i]) < 0.5))) kept.push(times);
   }
-  if (!response.ok) throw new Error(`LRCLIB answered ${response.status}`);
-  return response.json();
+  return kept.slice(1);
+}
+
+// Seconds or a date, and a minute if it is missing. Up to 30% more, as LRCLIB asks, so that not everyone returns at once.
+function pause(header) {
+  const text = header?.trim() || '60', seconds = Number(text);
+  const wait = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(text) - Date.now();
+  return Math.max(1000, Number.isFinite(wait) ? wait : 60e3) * (1 + 0.3 * Math.random());
+}
+
+const wait = (ms, signal) => new Promise((resolve, reject) => {
+  const stop = () => {
+    clearTimeout(timer);
+    reject(signal.reason);
+  };
+  const timer = setTimeout(() => {
+    signal.removeEventListener('abort', stop);
+    resolve();
+  }, ms);
+  signal.addEventListener('abort', stop, { once: true });
+});
+
+// Waits when LRCLIB asks, for as long as the song is open.
+async function search(query, signal) {
+  for (let left = TRIES; ; left--) {
+    while (Date.now() < retryAfter) {
+      signal.throwIfAborted();
+      await wait(Math.min(retryAfter - Date.now(), 60e3), signal);
+    }
+    signal.throwIfAborted();
+    const response = await fetch(`${SEARCH}?${new URLSearchParams(query)}`, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+    });
+    if (response.ok) return response.json();
+    const isBusy = response.status === 429 || response.status === 503;
+    if (isBusy) retryAfter = Date.now() + pause(response.headers.get('Retry-After'));
+    if (!isBusy || left <= 1) throw new Error(`LRCLIB answered ${response.status}`);
+  }
 }
 
 // "[mm:ss.xx] words"; an empty line is a break.
@@ -76,14 +125,23 @@ export function parse(lrc) {
   return lines.sort((a, b) => a.time - b.time);
 }
 
-const lines = ({ synced, plain } = {}) => {
+// `others` are a line's times in other copies of the lyrics.
+const lines = ({ synced, plain, others = [] } = {}) => {
   const timed = synced ? parse(synced) : [];
-  if (timed.some((line) => line.text)) return timed;
+  let sung = 0;
+  if (timed.some((line) => line.text)) {
+    for (const line of timed) {
+      if (!line.text) continue;
+      line.others = others.map((times) => times[sung]);
+      sung++;
+    }
+    return timed;
+  }
   return plain ? plain.trim().split('\n').map((text) => ({ time: null, text: text.trim() })) : null;
 };
 
 // `length` is a promise for the duration.
-async function lookup(song, length, signal) {
+async function lookup(song, length, signal, meanwhile) {
   const key = JSON.stringify([song.title, song.artist, song.album]).slice(0, -1);
   const queries = [];
   if (song.artist) queries.push({ track_name: song.title, artist_name: song.artist });
@@ -93,44 +151,48 @@ async function lookup(song, length, signal) {
   // Only waits for the duration if an answer may be cached.
   let known = true;
   try {
-    known = Object.keys(localStorage).some((id) => id.startsWith(`lyrics:${key},`));
+    known = Object.keys(localStorage).some((id) => id.startsWith(`${CACHE}${key},`));
   } catch {}
   let first = known ? null : search(queries[0], signal);
   first?.catch(() => {}); // awaited later, if at all
   const duration = await length;
   signal.throwIfAborted();
 
-  const id = `lyrics:${key},${Math.round(duration)}]`;
+  const id = `${CACHE}${key},${Math.round(duration)}]`;
   try {
     const saved = JSON.parse(localStorage.getItem(id));
     if (saved?.found) return saved.found;
     if (saved && Date.now() - saved.at < RETRY_MISS) return null;
   } catch {}
 
-  let found = null;
+  let found = null, isSure = true;
   for (const query of queries) {
     signal.throwIfAborted();
-    const plain = found;
+    const plain = found, timer = plain && setTimeout(() => signal.aborted || meanwhile(plain), PATIENCE);
     try {
       found = best(await (first ?? search(query, signal)), song, duration);
     } catch (error) {
       if (!plain) throw error;
+      isSure = false; // there may be timed ones
+    } finally {
+      clearTimeout(timer);
     }
     first = null;
     // Plain lyrics will do if neither search has timed ones.
     if (found?.synced) break;
     found = plain ?? found;
   }
-  try {
+  if (isSure) try {
     localStorage.setItem(id, JSON.stringify(found ? { found } : { at: Date.now() }));
   } catch {}
   return found;
 }
 
-// Resolves to [{ time, text }] (null time if untimed) or null. Never rejects.
-export function findLyrics(tags, filename, length, signal) {
+// Resolves to [{ time, text, others }] (null time if untimed) or null. Never rejects.
+// `meanwhile` gets untimed lyrics if finding out whether there are timed ones takes long.
+export function findLyrics(tags, filename, length, signal, meanwhile = () => {}) {
   const song = describe(tags, filename);
-  const result = queue.then(async () => lines(await lookup(song, length, signal) ?? undefined))
+  const result = queue.then(async () => lines(await lookup(song, length, signal, (plain) => meanwhile(lines(plain))) ?? undefined))
     .catch(() => null);
   queue = result;
   return result;

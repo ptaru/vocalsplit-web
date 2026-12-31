@@ -95,18 +95,20 @@ const renderGuide = () => {
 };
 
 const lyrics = createLyrics($('lyrics'), { seek });
+const LEAD = 0.15; // seconds that words light up before they are heard, chosen by a blind listening test
+const showLyricsAt = (time) => lyrics.update(time - player.lag + LEAD);
 
 let wordSpeed = 0; // times real time; 0 until known
-const wordSync = createWordSync((line, words) => lyrics.time(line, words), (speed) => {
+const wordSync = createWordSync((line, words, alone) => lyrics.time(line, words, alone), (speed) => {
   wordSpeed = speed;
   render();
 }, (lines, words) => {
   // Lyrics that had no timestamps, or wrong ones. The current line comes first, as breaks open up around it.
   onScreen = lines;
   lyrics.set(lines);
-  lyrics.update(player.time);
+  showLyricsAt(player.time);
   words.forEach((line, i) => lyrics.time(i, line));
-  lyrics.update(player.time);
+  showLyricsAt(player.time);
   lyrics.show();
   addSpellings(lines);
 });
@@ -147,7 +149,9 @@ function placeArt() {
   }
   Object.assign(art.style, { translate, transform });
 }
-new ResizeObserver(placeArt).observe($('stage'));
+const artPlacer = new ResizeObserver(placeArt);
+artPlacer.observe($('stage'));
+artPlacer.observe($('controls')); // a message in it moves the heading
 
 function showLyrics() {
   const shown = document.body.classList.contains('has-lyrics') && !artworkPreferred;
@@ -170,7 +174,7 @@ function setLyrics(lines) {
   document.body.classList.remove('can-romanise');
   onScreen = lines;
   lyrics.set(lines);
-  lyrics.update(player.time);
+  showLyricsAt(player.time);
   showLyrics();
   if (lines) addSpellings(lines);
   syncWords(lines);
@@ -179,8 +183,10 @@ function setLyrics(lines) {
 async function addLyrics() {
   lookup = new AbortController();
   const { signal } = lookup;
-  const found = await findLyrics(song.tags, song.name, song.length, signal);
-  if (!signal.aborted) setLyrics(found);
+  let early = null;
+  const found = await findLyrics(song.tags, song.name, song.length, signal, (untimed) => setLyrics(early = untimed));
+  // Untimed ones can be on screen already.
+  if (!signal.aborted && (!early || (found && found[0].time !== null))) setLyrics(found);
 }
 
 // Indian scripts, Korean, Chinese, Cyrillic and Greek.
@@ -200,7 +206,7 @@ function renderTime() {
   const { duration } = player.state;
   const time = scrubTime ?? player.time;
   if (!timeline.active) timeline.set(time, duration);
-  lyrics.update(time);
+  showLyricsAt(time);
   $('elapsed').textContent = clock(time);
   $('remaining').textContent = `−${clock(Math.max(0, duration - time))}`;
 }
@@ -214,6 +220,7 @@ function render() {
   for (const id of ['play', 'back', 'forward']) $(id).disabled = !player.loaded;
   $('karaoke').classList.toggle('disabled', !player.loaded || unsupported || !!error);
   $('unsupported').hidden = !unsupported || !empty();
+  $('silent').hidden = !player.state.silent;
   $('timeline').classList.toggle('disabled', !player.loaded);
   timeline.setReady(duration ? Math.min(1, ready / duration) : 0);
   if (error && karaoke.active) karaoke.reset();

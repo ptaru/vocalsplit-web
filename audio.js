@@ -11,47 +11,68 @@ export function createPlayer({ update, ended }) {
   let position = 0, startedAt = 0; // song seconds, context time
   let sources = [];
   let vocalLevel = 1;
-  // After an iOS interruption the context may never work again.
-  let broken = false;
+  let allowed = false; // whether sound is
+  let watching;
   let loads = 0;
 
-  // `slow` is null until known.
-  const state = { duration: 0, ready: 0, speed: 0, slow: null, status: '', error: '' };
+  // `slow` is null until known. `silent`: the sound could not start, or broke.
+  const state = { duration: 0, ready: 0, speed: 0, slow: null, silent: false, status: '', error: '' };
+
+  // The context runs only while a song plays. Safari can stop the output of one left running, and then stay silent
+  // until the tab is closed: https://bugs.webkit.org/show_bug.cgi?id=276687
+  function rest() {
+    if (!playing) context?.suspend().catch(() => {});
+  }
 
   // Must first run inside a tap.
   function unlock() {
-    if (broken) {
-      context.onstatechange = null;
-      context.close().catch(() => {});
-      context = null;
-      broken = false;
-    }
     if (!context) {
       // Plays with the silent switch on.
       if (navigator.audioSession) navigator.audioSession.type = 'playback';
-      context = new AudioContext({ sampleRate: RATE });
+      try {
+        context = new AudioContext({ sampleRate: RATE });
+      } catch {
+        return; // play() reports it
+      }
       vocals = context.createGain();
       vocals.gain.value = vocalLevel - 1;
       vocals.connect(context.destination);
-      let ran = false;
       context.onstatechange = () => {
-        // Nothing here suspends it, so this is an interruption.
-        if (context.state === 'running') ran = true;
-        else if (ran) interrupted();
+        if (context.state === 'interrupted') drop();
+        else if (playing) watch();
       };
+      context.onerror = () => { if (playing) fail(); };
     }
-    if (context.state !== 'running') context.resume();
+    const resumed = context;
+    resumed.resume().then(() => {
+      if (context !== resumed) return;
+      allowed = true;
+      rest();
+    }, () => { if (playing && context === resumed) fail(); });
   }
 
-  function interrupted() {
-    broken = true;
+  // After an iOS interruption the context may never work again, so the next tap makes another.
+  function drop() {
+    if (!context) return;
     if (playing) halt();
+    context.onstatechange = context.onerror = null;
+    context.close().catch(() => {});
+    context = null;
+    allowed = false;
+  }
+
+  // The next tap makes another context, which may work.
+  function fail() {
+    state.silent = true;
+    drop();
+    update();
   }
 
   function halt() {
     position = now();
     playing = false;
     stop();
+    rest();
     update();
   }
 
@@ -59,25 +80,24 @@ export function createPlayer({ update, ended }) {
   function watch() {
     const watched = context;
     const from = watched.currentTime;
-    setTimeout(() => {
-      if (playing && context === watched && watched.currentTime === from) interrupted();
-    }, 1000);
+    clearTimeout(watching);
+    watching = setTimeout(() => {
+      if (playing && context === watched && watched.currentTime === from) fail();
+    }, 5000); // the output may take a while to start
   }
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && playing) watch();
   });
 
-  // Safari can go silent until the tab is closed, so leave it no audio to clean up.
-  addEventListener('pagehide', () => {
-    if (!context) return;
-    interrupted();
-    context.close().catch(() => {});
-  });
+  // Leaves Safari no audio to clean up, which can also silence the tab.
+  addEventListener('pagehide', drop);
 
   const now = () => playing
     ? Math.min(state.duration, position + Math.max(0, context.currentTime - startedAt))
     : position;
+
+  let lag = 0;
 
   function stop() {
     for (const source of sources) {
@@ -104,14 +124,17 @@ export function createPlayer({ update, ended }) {
     source(buffer, vocals, startedAt + at - position, at - begin);
   }
 
+  function finish() {
+    stop();
+    playing = false;
+    position = state.duration;
+    rest();
+    ended();
+  }
+
   function start() {
     startedAt = context.currentTime + 0.03;
-    source(mix, context.destination, startedAt, position).onended = () => {
-      stop();
-      playing = false;
-      position = state.duration;
-      ended();
-    };
+    source(mix, context.destination, startedAt, position).onended = finish;
     segments.forEach(schedule);
   }
 
@@ -150,12 +173,20 @@ export function createPlayer({ update, ended }) {
     unlock,
     get playing() { return playing; },
     // Whether sound is allowed.
-    get allowed() { return context?.state === 'running'; },
+    get allowed() { return allowed; },
     get loaded() { return mix !== null; },
     get length() { return mix?.length ?? 0; }, // samples
     // The separated vocals so far, as [{ start, buffer }].
     get segments() { return segments; },
     get time() { return now(); },
+
+    // How far what is heard runs behind `time`, in seconds, as far as the browser knows. Bluetooth can take a while.
+    get lag() {
+      const latest = (playing && context?.outputLatency) || 0;
+      // Eased, as some browsers measure it anew all the time.
+      lag = lag && latest ? lag + (latest - lag) * 0.05 : latest;
+      return lag;
+    },
 
     // Rejects if another song was opened meanwhile.
     async load(data) {
@@ -175,19 +206,20 @@ export function createPlayer({ update, ended }) {
 
     unload() {
       loads++;
-      stop();
+      if (playing) halt();
       worker?.terminate();
       worker = null;
       mix = null;
       segments = [];
-      playing = false;
       position = 0;
-      Object.assign(state, { duration: 0, ready: 0, speed: 0, slow: null, status: '', error: '' });
+      Object.assign(state, { duration: 0, ready: 0, speed: 0, slow: null, silent: false, status: '', error: '' });
     },
 
     play() {
       if (!mix || playing) return;
+      state.silent = false;
       unlock();
+      if (!context) return fail();
       if (position >= state.duration) position = 0;
       playing = true;
       start();
@@ -217,6 +249,8 @@ export function createPlayer({ update, ended }) {
     seek(time) {
       position = Math.min(state.duration, Math.max(0, time));
       if (playing) {
+        // Safari never ends a source that starts at its end.
+        if (position >= state.duration) return finish();
         stop();
         start();
       }
@@ -225,7 +259,7 @@ export function createPlayer({ update, ended }) {
 
     set vocalGain(value) {
       vocalLevel = value;
-      if (vocals) vocals.gain.setTargetAtTime(value - 1, context.currentTime, 0.015);
+      if (context) vocals.gain.setTargetAtTime(value - 1, context.currentTime, 0.015);
     },
   };
 }

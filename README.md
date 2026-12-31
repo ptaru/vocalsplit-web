@@ -12,4 +12,8 @@ There is nothing to build or install.
 
 ## License
 
-[MIT](LICENSE). The vocal separation network, `models/separator.bin`, is based on research by Roman Solovyev and others, also [MIT](models/LICENSE). The readings in `pinyin.js` are from [Unicode's data](UNICODE-LICENSE). The songs in `example/` are [CC BY-NC-SA](example/README.md).
+- **Code:** [Apache 2.0](LICENSE)
+- **Vocal separation network** (`models/separator.bin`): [Apache 2.0](models/LICENSE)
+- **WordSync** (`models/wordsync.bin`): [Apache 2.0](models/WORDSYNC-LICENSE)
+- **Readings in `pinyin.js`:** from [Unicode's data](UNICODE-LICENSE)
+- **Songs in `example/`:** [CC BY-NC-SA](example/README.md)

@@ -1,5 +1,23 @@
-// Weights packed by pack.mjs: every number is an integer level, coded with an adaptive binary arithmetic coder whose
+// Reads files made by pack.js. Every number is an integer level, coded with an adaptive binary arithmetic coder whose
 // probabilities come from mixing several context models. Integer arithmetic only, so every browser decodes the same.
+// FORMAT.md describes the file.
+
+export const VERSION = 1;
+export const MAGIC = [0x57, 0x50, 0x4b]; // "WPK"
+/** The marker, version, checksum and list length. The checksum covers everything after itself. */
+export const HEADER_SIZE = 12, CHECKED_FROM = 8;
+
+const CRC = Uint32Array.from({ length: 256 }, (_, n) => {
+  for (let i = 0; i < 8; i++) n = n & 1 ? (n >>> 1) ^ 0xedb88320 : n >>> 1;
+  return n;
+});
+
+/** The usual CRC-32 (as in zip and PNG). Pass the last result to carry on with more bytes. */
+export function crc32(bytes, crc = 0) {
+  crc = ~crc;
+  for (let i = 0; i < bytes.length; i++) crc = CRC[(crc ^ bytes[i]) & 255] ^ (crc >>> 8);
+  return ~crc >>> 0;
+}
 
 // Logistic squash and its inverse in 12-bit fixed point, by interpolation (no Math.exp, which differs between engines).
 const KNOTS = [1, 2, 3, 6, 10, 16, 27, 45, 73, 120, 194, 310, 488, 747, 1101, 1546, 2047, 2549, 2994, 3348, 3607, 3785, 3901,
@@ -568,131 +586,156 @@ function getWasmModule() {
   }
 }
 
-function stepPair(result, name, rows, cols) {
+/** The step sizes for the rows and columns of `name`, if tensors with those names came before it. */
+export function stepPair(tensors, name, rows, columns) {
   if (!name.endsWith('.weight')) return null;
-  const base = name.slice(0, -7);
-  const r = result[`${base}.r`]?.levels, c = result[`${base}.c`]?.levels;
-  return r && c && r.length === rows && c.length === cols ? [r, c] : null;
+  const base = name.slice(0, -'.weight'.length);
+  const r = tensors[`${base}.r`]?.levels, c = tensors[`${base}.c`]?.levels;
+  return r && c && r.length === rows && c.length === columns ? [r, c] : null;
+}
+
+const damaged = () => new Error('The packed file is damaged');
+
+/** A packed file, whole or still arriving. Its checksum is worked out along the way. */
+class Input {
+  constructor(source) {
+    this.whole = source instanceof Uint8Array;
+    this.reader = this.whole ? null : source.getReader();
+    this.bytes = this.whole ? source : new Uint8Array(65536);
+    this.length = this.whole ? source.length : 0;
+    this.crc = this.whole ? crc32(source.subarray(CHECKED_FROM)) : 0;
+    this.total = Infinity; // Known once the list has been read.
+  }
+
+  /** Waits for the next piece of the download. Returns false at its end. */
+  async more() {
+    const { done, value } = this.whole ? { done: true } : await this.reader.read();
+    if (done) return false;
+    const length = this.length + value.length;
+    if (length > this.total) throw damaged();
+    if (length > this.bytes.length) this.moveTo(new Uint8Array(Math.max(length, this.bytes.length * 2)));
+    this.bytes.set(value, this.length);
+    this.crc = crc32(value.subarray(Math.max(0, CHECKED_FROM - this.length)), this.crc);
+    this.length = length;
+    return true;
+  }
+
+  /** Waits until the first `count` bytes are here. */
+  async need(count) {
+    while (this.length < count) if (!await this.more()) throw new Error('The packed file ends early');
+  }
+
+  moveTo(bytes) {
+    bytes.set(this.bytes.subarray(0, this.length));
+    this.bytes = bytes;
+  }
+
+  /** Reads to the end, and compares the checksum with the one in the header. */
+  async check() {
+    await this.need(this.total);
+    while (await this.more());
+    if (this.length !== this.total || this.crc !== view(this.bytes).getUint32(4)) throw damaged();
+  }
+}
+
+const view = (bytes) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+/** Reads the header and the list of tensors. Returns the list, and where the coded levels start. */
+async function readList(input) {
+  await input.need(HEADER_SIZE);
+  if (MAGIC.some((byte, i) => input.bytes[i] !== byte)) throw new Error('This is not a WeightPack file');
+  if (input.bytes[3] !== VERSION) throw new Error(`This file uses version ${input.bytes[3]} of the format, but only version ${VERSION} can be read`);
+  const start = HEADER_SIZE + view(input.bytes).getUint32(8);
+  await input.need(start);
+  const list = [], names = new Set();
+  let total = start + 4;
+  try {
+    const json = new Blob([input.bytes.slice(HEADER_SIZE, start)]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    for (const [name, shape, kind, end, ...rest] of await new Response(json).json()) {
+      const count = shape.reduce((a, b) => a * b, 1), rows = shape[0];
+      const valid = typeof name === 'string' && !names.has(name) && shape.length > 0 && shape.every((n) => Number.isInteger(n) && n >= 0)
+        && Number.isSafeInteger(count) && Number.isInteger(kind) && kind >= 0 && kind < 64 && Number.isInteger(end) && end >= 0;
+      if (!valid) throw damaged();
+      names.add(name);
+      list.push({ name, shape, kind, rest, count, rows, columns: rows ? count / rows : 0, end: start + end });
+      total = Math.max(total, start + end);
+    }
+  } catch {
+    throw damaged();
+  }
+  if (input.length > total) throw damaged();
+  input.total = total;
+  return { list, start };
+}
+
+/** Returns a function that decodes the next tensor, in plain JavaScript. */
+function plainDecoder(input, start) {
+  const decoder = new Decoder(input.bytes, start), model = new Levels(decoder);
+  return ({ count, rows, columns, kind }, steps) => {
+    decoder.bytes = input.bytes; // It moves as the download grows.
+    return model.table(new Int16Array(count), rows, columns, kind, steps?.[0], steps?.[1]);
+  };
+}
+
+/** The same with WebAssembly. The input moves into its memory. */
+function wasmDecoder(module, input, start, list) {
+  const most = (key) => list.reduce((a, entry) => Math.max(a, entry[key]), 0), align = (n) => (n + 15) & ~15;
+  const rows = most('rows'), columns = most('columns');
+  const neighboursAt = OFF_HEAP;
+  const orderAt = align(neighboursAt + columns * 8);
+  const rowStepsAt = align(orderAt + rows * 4);
+  const columnStepsAt = align(rowStepsAt + rows * 4);
+  const bytesAt = align(columnStepsAt + columns);
+  const levelsAt = align(bytesAt + input.total + 32); // The decoder may look a little past the end.
+  const memory = new WebAssembly.Memory({ initial: Math.max(17, Math.ceil((levelsAt + most('count') * 2 + 64) / 65536)) });
+  const { t: decodeTable } = new WebAssembly.Instance(module, { e: { m: memory } }).exports, { buffer } = memory;
+
+  new Uint16Array(buffer, OFF_SQUASH, 4096).set(SQUASH);
+  new Int16Array(buffer, OFF_STRETCH, 4096).set(STRETCH);
+  new Uint16Array(buffer, OFF_RATE, 256).set(RATE);
+  new Int32Array(buffer, OFF_W, 64 * BINS * INPUTS).fill(W_INIT);
+  new Int32Array(buffer, OFF_PN, BINS * INPUTS * CONTEXTS).fill(32768 << 16);
+  input.moveTo(new Uint8Array(buffer, bytesAt, input.total));
+  new Uint32Array(buffer, OFF_STATE, 4).set([0, 0xffffffff, view(input.bytes).getUint32(start), start + 4]);
+
+  const order = new Int32Array(buffer, orderAt, rows), rowSteps = new Int32Array(buffer, rowStepsAt, rows);
+  const columnSteps = new Uint8Array(buffer, columnStepsAt, columns);
+  return (entry, steps) => {
+    if (entry.count > 0) {
+      if (steps) {
+        const [r, c] = steps, sorted = orderBySteps(r, entry.rows);
+        order.set(sorted);
+        for (let i = 0; i < entry.rows; i++) rowSteps[i] = 512 + (Math.max(0, Math.min(31, (r[sorted[i]] + 64) >> 2)) << 4);
+        for (let i = 0; i < entry.columns; i++) columnSteps[i] = Math.max(0, Math.min(15, (c[i] + 16) >> 1));
+      }
+      const tables = steps ? [orderAt, rowStepsAt, columnStepsAt] : [0, 0, 0];
+      decodeTable(levelsAt, entry.rows, entry.columns, entry.kind, bytesAt, neighboursAt, ...tables);
+    }
+    return new Int16Array(buffer, levelsAt, entry.count).slice();
+  };
 }
 
 /**
- * Packed bytes, or a stream of them, to { name: { shape, levels, rest } }. The file is a 2-byte header length, a deflated JSON
- * list of [name, shape, kind, end, ...rest], then the coded levels. A tensor needs the first `end` coded bytes, so decoding
- * keeps up with a download.
+ * Unpacks a file, given as a Uint8Array or as a stream of them, to { name: { shape, kind, rest, levels } }, in the order it was
+ * packed. Each tensor is decoded as soon as its bytes are here, so decoding keeps up with a download. Throws if the file is
+ * incomplete, damaged or of another version.
  */
 export async function unpackLevels(source) {
-  const direct = source instanceof Uint8Array;
-  const reader = direct ? null : source.getReader();
-  let bytes = direct ? source : new Uint8Array(65536), have = direct ? source.length : 0;
-  let need = async (count) => {
-    if (direct) {
-      if (have < count) throw new Error('The packed file ends early');
-      return;
+  const input = new Input(source);
+  try {
+    const { list, start } = await readList(input), tensors = {}, module = getWasmModule();
+    if (input.whole) await input.check();
+    await input.need(start + 4);
+    const decode = module ? wasmDecoder(module, input, start, list) : plainDecoder(input, start);
+    for (const entry of list) {
+      const { name, shape, kind, rest, rows, columns, end } = entry;
+      await input.need(end);
+      tensors[name] = { shape, kind, rest, levels: decode(entry, stepPair(tensors, name, rows, columns)) };
     }
-    while (have < count) {
-      const { done, value } = await reader.read();
-      if (done) throw new Error('The packed file ends early');
-      if (have + value.length > bytes.length) {
-        const larger = new Uint8Array(Math.max(have + value.length, bytes.length * 2));
-        larger.set(bytes.subarray(0, have));
-        bytes = larger;
-      }
-      bytes.set(value, have);
-      have += value.length;
-    }
-  };
-  await need(2);
-  const start = 2 + bytes[0] * 256 + bytes[1];
-  await need(start);
-  const header = new Blob([bytes.slice(2, start)]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  const list = await new Response(header).json(), result = {};
-
-  const mod = getWasmModule();
-  if (!mod) {
-    await need(start + 4);
-    const decoder = new Decoder(bytes, start), model = new Levels(decoder);
-    for (const [name, shape, kind, end, ...rest] of list) {
-      await need(start + end);
-      decoder.bytes = bytes;
-      const count = shape.reduce((a, b) => a * b, 1), rows = shape[0], cols = rows ? count / rows : 0;
-      const rc = stepPair(result, name, rows, cols);
-      result[name] = { shape, rest, levels: model.table(new Int16Array(count), rows, cols, kind, rc?.[0], rc?.[1]) };
-    }
-    return result;
+    if (!input.whole) await input.check();
+    return tensors;
+  } catch (error) {
+    input.reader?.cancel().catch(() => {});
+    throw error;
   }
-
-  let totalEnd = 0, maxCount = 0, maxRows = 0, maxCols = 0;
-  for (const [, shape, , end] of list) {
-    if (end > totalEnd) totalEnd = end;
-    const count = shape.reduce((a, b) => a * b, 1);
-    if (count > maxCount) maxCount = count;
-    const rows = shape[0], cols = rows ? count / rows : 0;
-    if (rows > maxRows) maxRows = rows;
-    if (cols > maxCols) maxCols = cols;
-  }
-  const caOff = OFF_HEAP;
-  const rowOrderOff = (caOff + maxCols * 8 + 15) & ~15;
-  const rBaseOff = (rowOrderOff + maxRows * 4 + 15) & ~15;
-  const cQOff = (rBaseOff + maxRows * 4 + 15) & ~15;
-  const bytesOff = (cQOff + maxCols + 15) & ~15;
-  const bytesCap = Math.max(have, start + totalEnd, start + 4) + 32;
-  const levelsOff = (bytesOff + bytesCap + 15) & ~15;
-  const pages = Math.max(17, Math.ceil((levelsOff + maxCount * 2 + 64) / 65536));
-  const memory = new WebAssembly.Memory({ initial: pages });
-  const { t: decodeTable } = new WebAssembly.Instance(mod, { e: { m: memory } }).exports;
-  const buf = memory.buffer;
-
-  new Uint16Array(buf, OFF_SQUASH, 4096).set(SQUASH);
-  new Int16Array(buf, OFF_STRETCH, 4096).set(STRETCH);
-  new Uint16Array(buf, OFF_RATE, 256).set(RATE);
-  new Int32Array(buf, OFF_W, 64 * BINS * INPUTS).fill(W_INIT);
-  new Int32Array(buf, OFF_PN, BINS * INPUTS * CONTEXTS).fill(32768 << 16);
-
-  const wasmBytes = new Uint8Array(buf, bytesOff, bytesCap);
-  wasmBytes.set(bytes.subarray(0, Math.min(have, bytesCap)));
-  bytes = null;
-
-  need = async (count) => {
-    if (direct) {
-      if (have < count) throw new Error('The packed file ends early');
-      return;
-    }
-    while (have < count) {
-      const { done, value } = await reader.read();
-      if (done) throw new Error('The packed file ends early');
-      const take = Math.min(value.length, bytesCap - have);
-      if (take > 0) wasmBytes.set(value.subarray(0, take), have);
-      have += value.length;
-    }
-  };
-
-  await need(start + 4);
-  const state = new Uint32Array(buf, OFF_STATE, 4);
-  state[0] = 0;
-  state[1] = 0xffffffff;
-  state[2] = new DataView(buf, bytesOff + start, 4).getUint32(0);
-  state[3] = start + 4;
-
-  const rowOrderView = new Int32Array(buf, rowOrderOff, maxRows);
-  const rBaseView = new Int32Array(buf, rBaseOff, maxRows);
-  const cQView = new Uint8Array(buf, cQOff, maxCols);
-
-  for (const [name, shape, kind, end, ...rest] of list) {
-    await need(start + end);
-    const count = shape.reduce((a, b) => a * b, 1), rows = shape[0], cols = rows ? count / rows : 0;
-    if (count > 0) {
-      const rc = stepPair(result, name, rows, cols);
-      if (rc) {
-        const [rSteps, cSteps] = rc, order = orderBySteps(rSteps, rows);
-        rowOrderView.set(order);
-        for (let ri = 0; ri < rows; ri++) rBaseView[ri] = 512 + (Math.max(0, Math.min(31, (rSteps[order[ri]] + 64) >> 2)) << 4);
-        for (let c = 0; c < cols; c++) cQView[c] = Math.max(0, Math.min(15, (cSteps[c] + 16) >> 1));
-        decodeTable(levelsOff, rows, cols, kind, bytesOff, caOff, rowOrderOff, rBaseOff, cQOff);
-      } else {
-        decodeTable(levelsOff, rows, cols, kind, bytesOff, caOff, 0, 0, 0);
-      }
-    }
-    result[name] = { shape, rest, levels: new Int16Array(buf, levelsOff, count).slice() };
-  }
-  return result;
 }

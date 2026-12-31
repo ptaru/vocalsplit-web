@@ -20,8 +20,9 @@ const PUNCTUATION = {
   '（': ' (', '）': ') ', '「': ' “', '」': '” ', '『': ' “', '』': '” ', '।': '.', '॥': '.', '॰': '.',
 };
 
-// One entry a line (null if nothing to romanise), or null if none has any.
-export async function romanise(lines) {
+// One entry a line (null if nothing to romanise), or null if none has any. `forSync` spells some sounds that are left out on
+// screen.
+export async function romanise(lines, forSync = false) {
   let kana = 0, han = 0;
   for (const character of lines.join('')) {
     const script = scriptOf(character);
@@ -32,11 +33,11 @@ export async function romanise(lines) {
   const japanese = kana > 0 && kana * 10 >= han;
   const chinese = han > 0 && !japanese ? await loadChinese() : null;
   const language = cyrillicLanguage(lines);
-  const result = lines.map((line) => romaniseLine(line, chinese, language));
+  const result = lines.map((line) => romaniseLine(line, chinese, language, forSync));
   return result.some((line) => line !== null) ? result : null;
 }
 
-function romaniseLine(line, chinese, language) {
+function romaniseLine(line, chinese, language, forSync) {
   // The Ukrainian and Belarusian apostrophe does the work of a Russian ъ.
   if (language === 'ukrainian' || language === 'belarusian') line = line.replace(/(?<=[\u0400-\u052F])['’ʼ](?=[\u0400-\u052F])/g, 'ъ');
   const isGreek = [...line].some((character) => scriptOf(character) === 'greek');
@@ -47,7 +48,7 @@ function romaniseLine(line, chinese, language) {
       // Chinese has no spaces.
       if (script === 'han' && /[\p{L}\p{N}]$/u.test(output)) output += ' ';
       output += script === 'han' ? chinese(run) : script === 'hangul' ? korean(run)
-        : script === 'cyrillic' ? cyrillic(run, language) : script === 'greek' ? greek(run) : indian(run, script);
+        : script === 'cyrillic' ? cyrillic(run, language, forSync) : script === 'greek' ? greek(run) : indian(run, script);
       changed = true;
     }
     run = '';
@@ -101,11 +102,13 @@ function cased(latin, letters, i) {
   return isUpper(letters[i - 1]) || isUpper(letters[i + 1]) ? latin.toUpperCase() : latin.slice(0, 1).toUpperCase() + latin.slice(1);
 }
 
-function cyrillicLetter(letter, before, after, language) {
+function cyrillicLetter(letter, before, after, language, forSync) {
   const hushed = /[жшчщ]/.test(before ?? ''), is = (...languages) => languages.includes(language);
   switch (letter) {
     case 'е':
       if (is('ukrainian', 'bulgarian', 'serbian')) return 'e';
+      // As it is said, which word sync needs to find "ne" and "mne", but it reads wrong.
+      if (forSync && is('russian') && !/[жшчщц]/.test(before ?? '')) return 'ye';
       return !before || /[аеёиоуыэюяіїєәөұүӣӯьъ]/.test(before) ? 'ye' : 'e';
     case 'ё': return hushed ? 'o' : 'yo';
     case 'ю': return hushed ? 'u' : 'yu';
@@ -121,14 +124,14 @@ function cyrillicLetter(letter, before, after, language) {
   }
 }
 
-function cyrillic(run, language) {
+function cyrillic(run, language, forSync) {
   const letters = [...run.replace(/[\u0300\u0301]/g, '')], lower = letters.map((letter) => letter.toLowerCase());
   const word = lower.join('');
   // The endings -ого and -его, and "сегодня".
   const withV = word.startsWith('сегодня') ? 2 : /[ое]го$/.test(word) && !WITH_G.includes(word) ? lower.length - 2 : -1;
   let output = '';
   lower.forEach((letter, i) => {
-    let latin = cyrillicLetter(letter, lower[i - 1], lower[i + 1], language);
+    let latin = cyrillicLetter(letter, lower[i - 1], lower[i + 1], language, forSync);
     if (language === 'russian') {
       if (letter === 'ч' && WITH_SH.includes(word)) latin = 'sh';
       if (letter === 'г' && i === withV) latin = 'v';

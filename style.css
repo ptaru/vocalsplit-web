@@ -119,15 +119,28 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;
 /* Set before a line is current, so that it does not begin white. The fade is for words that arrive while it is sung. */
 #lyrics > button.timed { --unsung: .45; }
 #lyrics > button.current.timed { transition: transform .38s ease-in-out, --unsung .38s ease-in-out; }
-.word { display: inline-block; max-width: 100%; }
+.word { display: inline-block; max-width: 100%;transition: opacity .38s ease-in-out; }
+/* The rest of a line whose last word is held over the next one. */
+.holding .word:not(.held) { opacity: .32; -webkit-mask-image: none; mask-image: none;
+  transition: opacity 1.1s ease-out, color 1.1s ease-out, text-shadow 1.1s ease-out; }
+/* They blur as a sung line does, and stay so once the held word is over, or they would sharpen for a moment. */
+#lyrics:not(.browsing) .held-over .word:not(.held) { color: #fff0; text-shadow: 0 0 var(--blur) #fff; }
 .current .word { --edge: calc(var(--sung, 0) * (100% + .35em)); --sweep: 90deg; padding: .4em .06em; margin: -.4em -.06em;
   -webkit-mask-image: linear-gradient(var(--sweep), #000 calc(var(--edge) - .35em), rgb(0 0 0 / var(--unsung)) var(--edge));
   mask-image: linear-gradient(var(--sweep), #000 calc(var(--edge) - .35em), rgb(0 0 0 / var(--unsung)) var(--edge));
   translate: 0 calc(-.04em * var(--sung, 0) * (2 - var(--sung, 0))); }
 .current .word[dir=rtl] { --sweep: -90deg; }
+/* A word sung for much longer than usual. Its letters swell and rise one after another, and glow until the line is over. */
+.letter { display: inline-block; }
+.current .word.long { -webkit-mask-image: none; mask-image: none; }
+.current .letter { --shown: linear-gradient(var(--sweep), #000 calc(var(--edge, 0em) - .35em), rgb(0 0 0 / var(--unsung)) var(--edge, 0em));
+  padding: .6em; margin: -.6em; -webkit-mask-image: var(--shown); mask-image: var(--shown);
+  text-shadow: 0 0 .36em rgb(255 255 255 / calc(.5 * var(--glow, 0)));
+  transform-origin: 50% 65%; transform: translate(calc(.12em * var(--aside, 0)), calc(-.12em * var(--swell, 0))) scale(calc(1 + .15 * var(--swell, 0))); }
+.holding .word:not(.held) .letter { -webkit-mask-image: none; mask-image: none; text-shadow: inherit; }
 @media (prefers-contrast: more) { #lyrics > button.timed { --unsung: .65; } }
-@media (prefers-reduced-motion) { .current .word { translate: none; } }
-#lyrics .latin .word:first-child::first-letter { text-transform: uppercase; }
+@media (prefers-reduced-motion) { .current .word { translate: none; } .current .letter { transform: none; } }
+#lyrics .latin .word:first-child::first-letter, #lyrics .latin .word:first-child .letter:first-child::first-letter { text-transform: uppercase; }
 #lyrics.plain { padding: 8cqh 16px; }
 #lyrics.plain > * { font-size: 1.3rem; padding: 3px 0; }
 .lyrics-shown #lyrics-frame { visibility: visible; opacity: 1; translate: none; }
@@ -156,8 +169,8 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;
 
 #controls { display: flex; flex-direction: column; gap: 18px; }
 
-#unsupported { padding: 14px 18px; border-radius: 18px; color: #1c1c1e; background: #fff; box-shadow: 0 2px 12px #0006; }
-#unsupported p { margin: 3px 0 0; font-size: .88rem; color: #1c1c1ecc; }
+#unsupported, #silent { padding: 14px 18px; border-radius: 18px; color: #1c1c1e; background: #fff; box-shadow: 0 2px 12px #0006; }
+#unsupported p, #silent p { margin: 3px 0 0; font-size: .88rem; color: #1c1c1ecc; }
 
 #heading { display: flex; align-items: center; min-height: var(--thumbnail); }
 #thumb { width: 0; flex: none; transition: width .46s var(--smooth); }
@@ -261,10 +274,10 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;
 
 /* Eased corners, with larger radii to look as round. */
 @supports (corner-shape: superellipse(1.5)) {
-  .picture, #menu, #format, .bar, #unsupported { corner-shape: superellipse(1.5); }
+  .picture, #menu, #format, .bar, #unsupported, #silent { corner-shape: superellipse(1.5); }
   .picture { border-radius: 21px; }
   #menu { border-radius: 36px; }
-  #unsupported { border-radius: 23px; }
+  #unsupported, #silent { border-radius: 23px; }
   #format { border-radius: 6.5px; }
   .bar { border-radius: 10px; }
   #file-name { border-radius: 24px / 50%; corner-shape: superellipse(1.064); }

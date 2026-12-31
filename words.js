@@ -1,10 +1,10 @@
 // Splits lyrics into words, and has a worker find when each is sung.
 
-// The network's letters, from 1 up. 0 is silence, and 28 stands for a word it cannot spell, such as a number.
-const LETTERS = new Map([..."aienoutsrmkldghybpwcvjzf'qx"].map((letter, i) => [letter, i + 1]));
-const UNKNOWN = 28;
+// WordSync's letters: 0 is blank, 1 is space, 2 is unknown, and 3..28 are a..z. Apostrophes are stripped.
+const LETTERS = new Map([...'abcdefghijklmnopqrstuvwxyz'].map((letter, i) => [letter, i + 3]));
+const UNKNOWN = 2;
 // What NFKD leaves alone.
-const LATIN = { ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', đ: 'd', ð: 'd', þ: 'th', ł: 'l', ı: 'i', '’': "'", '‘': "'", 'ʼ': "'" };
+const LATIN = { ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', đ: 'd', ð: 'd', þ: 'th', ł: 'l', ı: 'i', '’': '', '‘': '', 'ʼ': '' };
 // Arabic (with Persian and Urdu) and Hebrew mostly leave out their vowels, which is enough to find a word but no help in
 // singing it, so these are never shown. The same as Apple's Any-Latin, which VidCore uses.
 const CONSONANTS = new Map(Object.entries({
@@ -43,9 +43,38 @@ export function split(text) {
   return words;
 }
 
+/** Whether the second half of a line's words is the first again, in brackets. */
+export function isCopied(words) {
+  const half = words.length / 2, second = words.slice(half).join('').trim();
+  const plain = (some) => some.join('').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
+  return Number.isInteger(half) && half > 0 && /^[(（][^()（）]*[)）]\p{P}*$/u.test(second) && !/[()（）]/.test(words.slice(0, half).join(''))
+    && plain(words.slice(0, half)) === plain(words.slice(half));
+}
+
+/** Whether a line is a backing vocal: all of it is in brackets, as in "(Ooh) (ooh)!". The lead can be sung under it. */
+export function isBacking(text) {
+  return /^(?:[^\p{L}\p{N}()（）]*[(（][^()（）]*[)）])+[^\p{L}\p{N}()（）]*$/u.test(text) && /[\p{L}\p{N}]/u.test(text);
+}
+
 /**
- * `show(line, words)` gets each line's index and its words, [{ text, latin, start, end, letters }]. Lines come in order, and all
- * of them again if the timestamps turn out to be early or late as a whole. Lyrics without timestamps, or whose timestamps are
+ * The first of the words in the brackets that end a line, as in "Come home (come home)", or null. They are backing vocals. Brackets
+ * elsewhere are often sung by the lead. `words` as from `split`.
+ */
+export function closing(words) {
+  const text = words.join('').trimEnd(), found = /\s((?:[(（][^()（）]*[)）][^\p{L}\p{N}()（）]*)+)$/u.exec(text);
+  if (!found || !/[\p{L}\p{N}]/u.test(found[1])) return null;
+  const before = text.slice(0, found.index);
+  if (/[()（）]/.test(before) || !/[\p{L}\p{N}]/u.test(before)) return null;
+  let at = 0;
+  const first = words.findIndex((word) => (at += word.length) > found.index + 1);
+  return at - words[first].length === found.index + 1 ? first : null; // else they begin inside a word
+}
+
+/**
+ * `show(line, words, alone)` gets each line's index and its words, [{ text, latin, start, end, letters }]. `alone` is null, or when to
+ * show the line whole, if it is a backing vocal whose words are unlikely to be in the right place.
+ * If only the brackets that end a line are, their words are `whole` instead, and may have no times. Lines come roughly in order, and
+ * again if their times change. A line's last word is `held` if it goes on over the next line. Lyrics without timestamps, or whose timestamps are
  * wrong, go to `replace(lines, words)` instead, once: only the lines that are sung, now [{ time, text }], and the words of each. `measure(speed)` gets seconds of
  * audio aligned a second.
  */
@@ -69,15 +98,15 @@ export function createWordSync(show, measure = () => {}, replace = () => {}) {
       const parts = lines.map(({ text }) => (!timed && /^\[.*\]$/.test(text) ? [] : split(text))), flat = parts.flat().map((word) => word.trim());
       if (!flat.length || !navigator.gpu) return false;
       // Romanised together, as kana anywhere in a song decides how its Han characters are read.
-      const latin = flat.some((word) => /[^\p{Script=Latin}\p{Script=Common}\p{M}]/u.test(word))
-        ? await import('./romanise.js').then(({ romanise }) => romanise(flat)).catch(() => null) : null;
+      const [latin, said] = flat.some((word) => /[^\p{Script=Latin}\p{Script=Common}\p{M}]/u.test(word))
+        ? await import('./romanise.js').then(({ romanise }) => Promise.all([romanise(flat), romanise(flat, true)])).catch(() => []) : [];
       if (current !== run) return false;
-      const ids = flat.map((word, i) => spell(latin?.[i] ?? word));
+      const ids = flat.map((word, i) => spell(said?.[i] ?? word));
       // Mostly in a script that cannot be spelt, such as Japanese.
       if (ids.filter(([id]) => id === UNKNOWN).length > flat.length / 2) return false;
 
       let next = 0;
-      const wanted = lines.map(({ time }, index) => ({ index, time, words: parts[index].map((text) => {
+      const wanted = lines.map(({ time, others }, index) => ({ index, time, others, copied: isCopied(parts[index]), backing: isBacking(lines[index].text), closing: closing(parts[index]), words: parts[index].map((text) => {
         const word = { text, latin: latin?.[next] ?? null, ids: ids[next] };
         next++;
         return word;
@@ -90,13 +119,21 @@ export function createWordSync(show, measure = () => {}, replace = () => {}) {
       };
       worker.onmessage = ({ data }) => {
         if (data.type === 'lines') {
-          const found = data.lines.map((times, i) => (
-            wanted[data.first + i].words.map(({ text, latin }, k) => ({ text, latin, ...times[k] }))));
-          if (timed && !data.ignored) found.forEach((words, i) => show(wanted[data.first + i].index, words));
+          const found = data.lines.map(([i, times, sure]) => {
+            const { index, time, closing, words } = wanted[i];
+            return {
+              index,
+              alone: sure === false && closing === null ? Math.max(0, time + data.offset) : null,
+              words: words.map(({ text, latin }, k) => ({ text, latin, ...times[k], ...(sure === false && closing !== null && k >= closing && { whole: true }) })),
+            };
+          });
+          if (timed && !data.ignored) for (const { index, words, alone } of found) show(index, words, alone);
           else {
             // After a break, a line shows shortly before it is sung.
-            replace(found.map(([{ start, afterBreak }], i) => (
-              { time: Math.max(0, start - (afterBreak ? 1 : 0)), text: lines[wanted[i].index].text })), found);
+            const placed = found.map(({ index, words }) => (
+              { time: Math.max(0, words[0].start - (words[0].afterBreak ? 1 : 0)), text: lines[index].text, words }));
+            placed.sort((a, b) => a.time - b.time); // backing vocals can come before the line above them
+            replace(placed.map(({ time, text }) => ({ time, text })), placed.map(({ words }) => words));
           }
         } else if (data.type === 'speed') {
           measure(data.speed);
@@ -106,7 +143,7 @@ export function createWordSync(show, measure = () => {}, replace = () => {}) {
           stop();
         }
       };
-      worker.postMessage({ length, lines: wanted.map(({ time, words }) => ({ time, words: words.map(({ ids }) => ids) })) });
+      worker.postMessage({ length, lines: wanted.map(({ time, others, copied, backing, closing, words }) => ({ time, others, copied, backing, closing, words: words.map(({ ids }) => ids) })) });
       return true;
     },
 

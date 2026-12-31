@@ -25,7 +25,7 @@ async function load() {
   backend = `webgpu ${f16 ? 'fp16' : 'fp32'}`;
   postMessage({ type: 'status', text: `Loading model (${backend})…` });
   const info = adapter.info ?? {};
-  const tuneKey = encodeURIComponent(`${info.vendor ?? ''}|${info.architecture ?? ''}|${info.device ?? ''}|${f16 ? 'f16' : 'f32'}|v4`);
+  const tuneKey = encodeURIComponent(`${info.vendor ?? ''}|${info.architecture ?? ''}|${info.device ?? ''}|${f16 ? 'f16' : 'f32'}|v5`);
   const tuneUrl = new URL(`./__tune/${tuneKey}`, import.meta.url);
   const tuneCache = self.caches ? await caches.open('stemsplit-tune') : null;
   const cachedTile = tuneCache ? await (await tuneCache.match(tuneUrl))?.text() : null;

@@ -3,8 +3,8 @@ import { unpackLevels } from './unpack.js';
 
 const CACHE = 'stemsplit-weights';
 // The hash changes with the file, so a saved copy is never used with a different one.
-export const SEPARATOR = './models/separator.bin?v=673de71fa294033d';
-export const WORDSYNC = './models/wordsync.bin?v=b330a76c47f720dd';
+export const SEPARATOR = './models/separator.bin?v=87cba5cd86f35316';
+export const WORDSYNC = './models/wordsync.bin?v=82731b95e5b09412';
 
 /** Returns { weights, tensors }: FP16 values as the shaders read them, and { name: [byte offset, count] }. */
 export async function loadWeights(file) {
@@ -54,7 +54,8 @@ function layOut(packed) {
           if (v) values[idx] = v * rs * columnStep[c];
         }
       }
-      place(tensors, `${base}.weight`, values, weight.rest[0]);
+      // `.flat` is a convolution over 5 frames, packed as [output, input x kernel].
+      place(tensors, `${base}.weight`, values, base.endsWith('.flat') ? [rows, 5, 1] : weight.rest[0]);
     } else if (!packed[name.replace(/weight$/, 'r')] || !name.endsWith('.weight')) {
       const step = 2 ** (steps[next++] / 4), values = new Float32Array(levels.length);
       for (let i = 0; i < levels.length; i++) values[i] = levels[i] * step;
