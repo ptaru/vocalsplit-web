@@ -1,4 +1,4 @@
-// Times the words of both voices, from what the network hears. Port of VidCore's WordAligner+Backing.swift.
+// Times the words of both voices, from what the network hears. As WordAligner+Backing.swift does.
 // Backing vocals can be sung over the lead, but the aligner follows one line at a time. So the lead's lines get a pass of their own,
 // on the lead's scores. The backing's come from a pass over every line, on scores of both: alone they drift, but the lead's words
 // hold them in place. Brackets that end a line are backing vocals too: the lead's pass leaves them out, and the other has the whole line
@@ -230,9 +230,8 @@ export function createVoices(lines, frames) {
       const moved = earlier(found, lines);
       // Backing vocals over the lead are found as such, so only the lead's words are looked at for held ones.
       const { used } = plan[0];
-      hold(used.map((line) => leading(moved[line], lines[line])), vocals).forEach((words, k) => {
-        moved[used[k]] = [...words, ...moved[used[k]].slice(words.length)];
-      });
+      // None are before brackets that end a line, which are often sung over the next.
+      hold(used.map((line) => leading(moved[line], lines[line])), vocals).forEach((words, k) => { if (!isClosed(lines[used[k]])) moved[used[k]] = words; });
       const begins = lines.map((line, i) => (isClosed(line) && behind[i] ? Math.max(0, behind[i][0].start - LATE_BACKING) : undefined));
       const { sure, offset } = ignored ? { sure: lines.map(() => null), offset: 0 } : judge(moved, lines, begins);
       return { found: moved, ignored, sure: sure.map((is, i) => (isLost(lines[i], i) ? false : is)), offset };

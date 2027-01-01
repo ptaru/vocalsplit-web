@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 
 rm -rf dist
 mkdir dist
-git ls-files -z -- . ':!.gitignore' ':!README.md' ':!serve.py' ':!site.sh' \
+git ls-files -z -- . ':!.gitignore' ':!README.md' ':!serve.py' ':!site.sh' ':!sync-wordsync.sh' \
   ':!selftest.html' ':!heard.html' ':!heard.js' ':!tests' | tar -cf - --null -T - | tar -xf - -C dist
 
 large=$(find dist -type f -size +25600k)

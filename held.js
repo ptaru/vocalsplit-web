@@ -1,5 +1,5 @@
 // Finds words that are held while the next line is already being sung over them, by following their notes.
-// A false overlap looks far worse than a missed one, so only clear ones count. VidCore has a port, HeldWords.swift.
+// A false overlap looks far worse than a missed one, so only clear ones count.
 
 const RATE = 16000, SIZE = 2048, BIN = RATE / SIZE;
 const FRAME = 0.02; // seconds between spectra

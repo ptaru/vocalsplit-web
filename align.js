@@ -1,5 +1,5 @@
 // Finds when each word of line-synced lyrics is sung, from the probability of each letter over time.
-// One Viterbi pass over the song, in which a line may only start near its timestamp, if it has one. Port of VidCore's WordAligner.swift.
+// One Viterbi pass over the song, in which a line may only start near its timestamp, if it has one. The same as WordAligner.swift.
 
 const EARLY = 2, LATE = 2.5; // seconds a line may start before or after its timestamp
 const TAIL = 1.5; // seconds a line may run past the next one's timestamp
@@ -56,11 +56,11 @@ const EMPTY = 0.6; // of it is quiet
 // Lines of lyrics without timestamps can be placed before the song is over, though later audio may still prove them wrong. For that,
 // each frame with a letter costs MISSED unless a word explains it, or the best path so far would be to place nothing. It is looked at
 // every LOOK seconds. A line is placed once it ended WAIT seconds ago and has moved no more than STILL since the last look, if the lines
-// gain at least SHARE of what explaining every letter since the first would. Another song's do not. As VidCore's EarlyPlacement.swift.
+// gain at least SHARE of what explaining every letter since the first would. Another song's do not. As EarlyPlacement.swift.
 const MISSED = 4, LOOK = 3.28, WAIT = 3, STILL = 0.3, SHARE = 0.5;
 const BLANK = 0, SPACE = 1;
 const IMPOSSIBLE = -1e9;
-const BIAS = 0.015; // seconds added to Mimia S6's predicted starts (trained at +1 frame shift)
+const BIAS = 0.015; // seconds into the song that the first frame stands for
 export const FRAME = 0.02; // seconds
 
 /** Tells quiet frames from sung ones. Takes each frame's mean square, in order. */
