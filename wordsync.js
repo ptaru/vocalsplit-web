@@ -66,15 +66,21 @@ async function start({ length, lines }) {
 
   // Sends the lines whose words are new or have changed, as later ones and the whole song can do.
   // Only the whole song's are judged.
-  const show = (found, ignored = false, sure = [], offset = 0) => {
+  // Lyrics without timestamps come as a whole each time, as the page puts the lines that have no place yet after the rest.
+  const isTimed = lines[0].time !== null;
+  const show = (found, ignored = false, sure = [], offset = 0, complete = false) => {
     const lines = [];
+    let isNew = complete;
     found.forEach((words, i) => {
       const text = words?.length ? JSON.stringify([words, sure[i] ?? null]) : undefined;
-      if (!text || (text === shown[i] && !ignored)) return;
+      if (!text) return;
+      const isSame = text === shown[i];
+      if (isSame && !ignored && isTimed) return;
+      isNew ||= !isSame;
       shown[i] = text;
       lines.push([i, words, sure[i] ?? null]);
     });
-    if (lines.length) postMessage({ type: 'lines', lines, ignored, offset });
+    if (lines.length && (isNew || ignored)) postMessage({ type: 'lines', lines, ignored, offset, complete });
   };
 
   async function run() {
@@ -100,7 +106,7 @@ async function start({ length, lines }) {
     if (voices.done) {
       const { found, ignored, sure, offset } = voices.settle(vocals);
       if (!found) throw new Error('The lyrics do not fit the song');
-      show(found, ignored, sure, offset);
+      show(found, ignored, sure, offset, true);
     } else {
       const found = voices.early();
       if (found) show(found);

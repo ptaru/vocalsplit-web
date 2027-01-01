@@ -140,4 +140,20 @@ for (const alone of [null, undefined]) {
     [0, null, [false, false, true, true]], [0, null, [false, false, true, true]], [0, null, [false, false, false, false]], [0, null, [false, false, false, false]]]);
   assert.deepEqual(got[0][1].map(({text}) => text.trim()), ['तू', 'मिल', '(तू', 'जा)']);
   assert(got[0][1].every(({latin}) => /^[(]?[a-zāīū]+[)]?$/i.test(latin.trim())));
+
+  // Lyrics without timestamps are replaced as a whole. Lines without a place yet come last, and all go back to plain if the song does not fit.
+  const replaced = [], plain = ['[Verse]', 'one', 'two'].map((text) => ({time: null, text}));
+  const third = createWordSync(() => assert.fail('shown line by line'), () => {}, (...all) => replaced.push(all));
+  const send = (complete, ...lines) => worker.onmessage({data: {type: 'lines', ignored: false, offset: 0, complete, lines: lines.map(([i, start]) => [i, [{start, end: start + 1}], null])}});
+  await third.start(plain, 1);
+  send(false, [0, 3]);
+  assert.deepEqual(replaced[0].map((part, i) => (i === 1 ? part.length : part)), [[{time: 3, text: 'one'}, {time: Infinity, text: 'two'}], 2, false]);
+  worker.onmessage({data: {type: 'error', detail: 'no fit'}});
+  assert.deepEqual(replaced[1], [plain, [], true]);
+  await third.start(plain, 1);
+  send(false, [0, 3]);
+  send(true, [0, 3], [1, 5]);
+  worker.onmessage({data: {type: 'error', detail: 'too late to matter'}});
+  assert.equal(replaced.length, 4);
+  assert.deepEqual(replaced[3][0].map(({time}) => time), [3, 5]);
 }

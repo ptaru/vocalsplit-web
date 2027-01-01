@@ -117,7 +117,9 @@ export function createLyrics(element, { seek }) {
 
   // Whether words of line `i` are being sung. A line stays lit until its last word is over, as singers can begin the next one early,
   // and backing vocals are sung over the lead.
-  const isLit = (i) => i === active || (i < active && over(lines[i]) > now);
+  // Nothing else says when the last line that has a place yet is over.
+  const isLast = (i) => lines[i + 1]?.at === Infinity && over(lines[i]) <= now;
+  const isLit = (i) => (i === active && !isLast(i)) || (i < active && over(lines[i]) > now);
 
   // Words as they are sung, or dots during a break.
   function fill(time) {
@@ -298,6 +300,7 @@ export function createLyrics(element, { seek }) {
           row.dir = HAS_RTL.test(text) && HAS_LTR.test(text) ? main : direction(text);
         }
         if (timed) row.onclick = () => {
+          if (line.at === Infinity) return; // it has no place yet
           resume();
           seek(line.at);
         };
@@ -306,6 +309,14 @@ export function createLyrics(element, { seek }) {
       element.replaceChildren(...rows);
       element.scrollTop = 0;
       if (timed) focus();
+    },
+
+    /** Gives the same lines other times, without losing the reader's place. False if they are not the same. */
+    move(next) {
+      if (!given.length || given[0].time === null || next.length !== given.length || next.some(({ text }, i) => text !== given[i].text)) return false;
+      next.forEach(({ time }, i) => { given[i].time = time; });
+      place(lines);
+      return true;
     },
 
     update(time) {

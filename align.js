@@ -38,7 +38,7 @@ const DOUBT = -2.3; // mean score below which timestamps may be wrong, so the ly
 const GAIN = 0.3; // and by how much that must improve it for them to be ignored,
 const AGREE = 0.4; // unless this share of the lines still starts within a second of them. Lines may fit a repeat of theirs better
 const LOOSE = 0.1; // share of lines over a second from where their timestamps put them, above which other copies' are tried
-const LARGEST = 1e8; // frames x letters that lyrics without timestamps may take, at two bytes each
+export const LARGEST = 1e8; // frames x letters that lyrics without timestamps may take, at two bytes each
 const FLOOR = -12; // log-probabilities are raised to this, so one bad frame cannot rule out a path
 const STRETCH = 2, SLACK = 2; // a line lasts at most SLACK seconds + STRETCH x its length at the song's median pace
 const HUSH = 0.25; // cost of each quiet frame inside a word, which would otherwise stretch over the breath after a phrase
@@ -53,6 +53,11 @@ const HOLD = 8; // seconds after its last letter was heard that a word may be he
 const UNSURE = 0.1; // it is another voice or an echo, and the word gets this instead
 const BREAK = 5; // seconds without words that make a break, when at least
 const EMPTY = 0.6; // of it is quiet
+// Lines of lyrics without timestamps can be placed before the song is over, though later audio may still prove them wrong. For that,
+// each frame with a letter costs MISSED unless a word explains it, or the best path so far would be to place nothing. It is looked at
+// every LOOK seconds. A line is placed once it ended WAIT seconds ago and has moved no more than STILL since the last look, if the lines
+// gain at least SHARE of what explaining every letter since the first would. Another song's do not. As VidCore's EarlyPlacement.swift.
+const MISSED = 4, LOOK = 3.28, WAIT = 3, STILL = 0.3, SHARE = 0.5;
 const BLANK = 0, SPACE = 1;
 const IMPOSSIBLE = -1e9;
 const BIAS = 0.015; // seconds added to Mimia S6's predicted starts (trained at +1 frame shift)
@@ -128,9 +133,9 @@ function correct(lines, found) {
  * `lines` are [{ time, words }] in order, each word a list of letter ids and neither ever empty. Every time is null if the
  * lyrics have none. `copied` is whether the second half of the words is a copy of the first that may not be sung. If it is not,
  * its words get the times of the first. `frames` is the length of the whole song. Audio can be added as it arrives, and `settled` returns the lines that no later audio can change.
- * `prior` is as PRIOR.
+ * `prior` is as PRIOR. With `placing`, lyrics without timestamps are `placed` as the audio arrives, and `finish` is not the song's answer.
  */
-export function createAligner(lines, frames, classes, prior = PRIOR) {
+export function createAligner(lines, frames, classes, prior = PRIOR, placing = false) {
   const tokens = [], wordOf = [], lineOf = [], startsLine = [], startsWord = [], lineEnds = [];
   const skips = new Map(); // from the state after a copy to the one before it
   let wordCount = 0;
@@ -170,6 +175,9 @@ export function createAligner(lines, frames, classes, prior = PRIOR) {
   let steps = new Uint8Array(timed ? 65536 : frames * states), used = 0;
   const rowStart = [], rowLow = [], values = [], hushed = [], powers = [], closing = [], pieces = [];
   let expired = 0, opened = 0, low = 0, time = 0, fits = true, unheard = 0; // frames since a letter was the likeliest
+  // The lines placed, where each started at the last look, and how many of the frames before each had a letter as the likeliest.
+  const placed = [], lettersBefore = [0];
+  let lastStarts = null;
   let clarity = 0; // how likely the letters last traced are against the likeliest in the same frames, as a mean log ratio
 
   const step = (state, at) => steps[rowStart[at] + state - rowLow[at]];
@@ -268,6 +276,23 @@ export function createAligner(lines, frames, classes, prior = PRIOR) {
     return found;
   }
 
+  // Places the lines that are probably right by now.
+  function look() {
+    let state = 0;
+    for (let i = 1; i < states; i++) if (score[i] > score[state]) state = i;
+    const passed = lineEnds.findIndex((end) => end > state);
+    const found = trace(state, time, passed < 0 ? lines.length : passed), before = lastStarts;
+    lastStarts = found.map(([{ start }]) => start);
+    // The path can go back behind lines already placed, and then on again.
+    if (!before || Math.min(found.length, before.length) <= placed.length) return;
+    const begin = Math.min(time, Math.max(0, Math.trunc(found[0][0].start / FRAME)));
+    if (score[state] - score[0] < SHARE * MISSED * Math.max(1, lettersBefore[time] - lettersBefore[begin])) return;
+    for (let i = placed.length; i < Math.min(found.length, before.length); i++) {
+      if (found[i].at(-1).end > time * FRAME - WAIT || Math.abs(before[i] - found[i][0].start) > STILL) return;
+      placed.push(found[i]);
+    }
+  }
+
   // The same audio again, for other timestamps or none, or another `prior`.
   function retry(others, prior) {
     if (others[0].time === null && frames * count > LARGEST) return null;
@@ -292,7 +317,7 @@ export function createAligner(lines, frames, classes, prior = PRIOR) {
      * start and end, also what a word gains by starting in each, and the log chance of one ending there.
      */
     add(probabilities, quiet, squares, starts, ends = []) {
-      pieces.push([probabilities, quiet, squares, starts, ends]);
+      if (!placing) pieces.push([probabilities, quiet, squares, starts, ends]);
       powers.push(...squares);
       closing.push(...ends);
       if (!fits) return void (time += probabilities.length / classes);
@@ -320,8 +345,11 @@ export function createAligner(lines, frames, classes, prior = PRIOR) {
         let loudest = FLOOR;
         for (const value of row) if (value > loudest) loudest = value;
         const hush = quiet[time - begin] ? HUSH : 0, breath = BREATHS * Math.min(LONG, unheard * FRAME);
-        unheard = loudest > row[BLANK] && loudest > row[SPACE] ? 0 : unheard + 1;
-        const silence = Math.max(FLOOR, row[BLANK]), between = Math.max(loudest, Math.fround(row[SPACE] + SPACE_BONUS));
+        const isLetter = loudest > row[BLANK] && loudest > row[SPACE];
+        unheard = isLetter ? 0 : unheard + 1;
+        // Inside a word too, or a path could wait there for free.
+        const missed = placing && isLetter ? MISSED : 0;
+        const silence = Math.max(FLOOR, row[BLANK]), between = Math.max(Math.fround(loudest - missed), Math.fround(row[SPACE] + SPACE_BONUS));
 
         if (used + high - low + 1 > steps.length) {
           const larger = new Uint8Array(steps.length * 2 + states);
@@ -366,7 +394,7 @@ export function createAligner(lines, frames, classes, prior = PRIOR) {
             if (next === 0 || next === count || lineOf[next] !== lineOf[next - 1]) emission = between;
             else {
               const over = timed && time > nextLine[lineOf[next]] ? spillCost : 0;
-              emission = Math.fround(Math.fround(wordOf[next] === wordOf[next - 1] ? silence - hush : between - apart[lineOf[next]]) - over);
+              emission = Math.fround(Math.fround(wordOf[next] === wordOf[next - 1] ? silence - hush - missed : between - apart[lineOf[next]]) - over);
             }
           }
           score[state] = best + emission;
@@ -374,8 +402,17 @@ export function createAligner(lines, frames, classes, prior = PRIOR) {
         }
         // Only now, as this frame could still be reached from a letter sung until the last one.
         for (let state = previousLow; state < low; state++) score[state] = IMPOSSIBLE;
+        if (!placing) continue;
+        lettersBefore.push(lettersBefore.at(-1) + isLetter);
+        if ((time + 1) % Math.round(LOOK / FRAME) || time + 1 === frames) continue;
+        time++; // the frame is over
+        look();
+        time--;
       }
     },
+
+    /** The first lines of lyrics without timestamps, as far as they are probably right. They stay as they are. */
+    placed() { return placed; },
 
     /** Every line, once all the audio is in. Null if the lyrics cannot fit it. Can only be called once. */
     finish() {

@@ -75,7 +75,9 @@ export function closing(words) {
  * show the line whole, if it is a backing vocal whose words are unlikely to be in the right place.
  * If only the brackets that end a line are, their words are `whole` instead, and may have no times. Lines come roughly in order, and
  * again if their times change. A line's last word is `held` if it goes on over the next line. Lyrics without timestamps, or whose timestamps are
- * wrong, go to `replace(lines, words)` instead, once: only the lines that are sung, now [{ time, text }], and the words of each. `measure(speed)` gets seconds of
+ * wrong, go to `replace(lines, words, complete)` instead: only the lines that are sung, now [{ time, text }], and the words of each. Lyrics
+ * without timestamps can do so several times before they are `complete`. Lines that have no place yet then come last, with an infinite time
+ * and no words. If the lyrics do not fit the song after all, `lines` are those given to `start`. `measure(speed)` gets seconds of
  * audio aligned a second.
  */
 export function createWordSync(show, measure = () => {}, replace = () => {}) {
@@ -94,6 +96,8 @@ export function createWordSync(show, measure = () => {}, replace = () => {}) {
     async start(lines, length) {
       stop();
       const current = run, timed = lines[0]?.time !== null;
+      let isPartial = false; // whether lines were placed that the whole song has not confirmed
+      const withdraw = () => { if (isPartial) replace(lines, [], true); };
       // Plain lyrics often name the parts of the song, such as [Chorus].
       const parts = lines.map(({ text }) => (!timed && /^\[.*\]$/.test(text) ? [] : split(text))), flat = parts.flat().map((word) => word.trim());
       if (!flat.length || !navigator.gpu) return false;
@@ -116,6 +120,7 @@ export function createWordSync(show, measure = () => {}, replace = () => {}) {
       worker.onerror = (event) => {
         console.warn('Word sync stopped', event.message);
         stop();
+        withdraw();
       };
       worker.onmessage = ({ data }) => {
         if (data.type === 'lines') {
@@ -133,7 +138,12 @@ export function createWordSync(show, measure = () => {}, replace = () => {}) {
             const placed = found.map(({ index, words }) => (
               { time: Math.max(0, words[0].start - (words[0].afterBreak ? 1 : 0)), text: lines[index].text, words }));
             placed.sort((a, b) => a.time - b.time); // backing vocals can come before the line above them
-            replace(placed.map(({ time, text }) => ({ time, text })), placed.map(({ words }) => words));
+            isPartial = !timed && !data.complete;
+            if (isPartial) {
+              const known = new Set(found.map(({ index }) => index));
+              for (const { index } of wanted) if (!known.has(index)) placed.push({ time: Infinity, text: lines[index].text });
+            }
+            replace(placed.map(({ time, text }) => ({ time, text })), placed.map(({ words }) => words), !isPartial);
           }
         } else if (data.type === 'speed') {
           measure(data.speed);
@@ -141,6 +151,7 @@ export function createWordSync(show, measure = () => {}, replace = () => {}) {
           // Line sync or plain text stays wherever there are no words.
           if (data.type === 'error') console.warn('Word sync stopped:', data.detail);
           stop();
+          if (data.type === 'error') withdraw();
         }
       };
       worker.postMessage({ length, lines: wanted.map(({ time, others, copied, backing, closing, words }) => ({ time, others, copied, backing, closing, words: words.map(({ ids }) => ids) })) });

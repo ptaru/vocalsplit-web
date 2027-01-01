@@ -133,7 +133,7 @@ async function align(lines, [left, right]) {
       sync = createWordSync(
         (index, words, alone) => Object.assign(placed[index], { words, alone }),
         () => {},
-        (lines, words) => { result = { lines: lines.map((line, i) => ({ ...line, words: words[i], alone: null })), ignored: true }; },
+        (lines, words, complete) => { if (complete) result = { lines: lines.map((line, i) => ({ ...line, words: words[i], alone: null })), ignored: true }; },
       );
       sync.start(lines, left.length).then((wanted) => {
         if (!wanted) throw new Error('word sync turns these lyrics down');

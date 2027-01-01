@@ -3,7 +3,7 @@
 // on the lead's scores. The backing's come from a pass over every line, on scores of both: alone they drift, but the lead's words
 // hold them in place. Brackets that end a line are backing vocals too: the lead's pass leaves them out, and the other has the whole line
 // in order.
-import { areSteady, createAligner, seemRight, FIRM, OFFSET } from './align.js';
+import { areSteady, createAligner, seemRight, FIRM, LARGEST, OFFSET } from './align.js';
 import { hold } from './held.js';
 
 // Values for each frame: 29 letters, then scores for a word's start, its end, and its being sung again. The lead's, then the backing's.
@@ -138,17 +138,20 @@ export function judge(found, lines, begins = []) {
  * word of the brackets that end a line, if any. `frames` is the length of the song.
  */
 export function createVoices(lines, frames) {
-  const timed = lines[0].time !== null, plan = passes(lines), score = createScorer(plan.length > 1), late = [];
+  const timed = lines[0].time !== null, plan = passes(lines), score = createScorer(plan.length > 1);
+  // Lyrics without timestamps can take hundreds of megabytes. So while lines are placed early, the whole song's passes wait, and if that
+  // would take too much itself, nothing is.
+  const letters = lines.reduce((sum, { words }) => sum + words.flat().length, 0), places = !timed && frames * letters * plan.length <= LARGEST;
   const voices = plan.map(({ aligned, used, scores }, i) => {
     // Without its brackets, no line has a copy in them.
     const own = aligned.map((line) => (!i && isClosed(lines[line]) ? { ...lines[line], words: leading(lines[line].words, lines[line]), copied: false } : lines[line]));
     const create = (prior) => createAligner(own, frames, LETTERS, prior);
-    // Lyrics without timestamps can take hundreds of megabytes, so their passes come one after the other.
-    if (!timed) return { aligned, used, scores, own, create, usual: i ? null : create(), firm: null };
+    // For the same reason, those come one after the other.
+    if (!timed) return { aligned, used, scores, own, create, usual: i || places ? null : create(), firm: null, late: [], early: places ? createAligner(own, frames, LETTERS, undefined, true) : null };
     // Lines shown early come from `firm` once the timestamps prove steady, as the whole song's will.
     return { aligned, used, scores, own, usual: create(), firm: create(FIRM) };
   });
-  const times = voices.map(() => []); // words that each pass found early, by line. They are kept, as later audio cannot change them
+  const times = voices.map(() => []); // words that each pass found early, by line. They are kept: later audio cannot change them, or only should at the end
   let received = 0;
 
   return {
@@ -158,17 +161,27 @@ export function createVoices(lines, frames) {
     add(heard, quiet, squares) {
       const scores = score(heard);
       received += quiet.length;
-      for (const { usual, firm, scores: name } of voices) {
+      for (const { usual, firm, early, late, scores: name } of voices) {
         const { letters, starts, ends } = scores[name], piece = [letters, quiet, squares, starts, ends];
         if (usual) usual.add(...piece);
         else late.push(piece);
         if (received < frames) firm?.add(...piece);
+        if (received < frames) early?.add(...piece);
       }
     },
 
-    /** The words of each line that later audio cannot change, with nothing for the others. Null if there are none, or the timestamps may be wrong. */
+    /**
+     * The words of each line that later audio cannot change, with nothing for the others. Null if there are none, or the timestamps may be
+     * wrong. Without timestamps, the first lines that are probably right, which the whole song may still move.
+     */
     early() {
-      if (!timed) return null; // they could be anywhere until the song is over
+      if (!timed) {
+        for (const [k, { aligned, used, early }] of voices.entries())
+          early?.placed().forEach((words, i) => { if (used.includes(aligned[i])) times[k][aligned[i]] ??= words; });
+        // None shows before those above it, which the other voice's pass may still be placing.
+        const found = join(times[0], times[1] ?? [], lines), count = found.findIndex((words) => !words);
+        return count ? earlier(found.map((words, i) => (count < 0 || i < count ? words : undefined)), lines) : null;
+      }
       for (const [k, { aligned, used, own, usual, firm }] of voices.entries()) {
         // Judged on the same words as the whole song will be, so that it comes to the same answer.
         const settled = usual.settled();
@@ -186,19 +199,20 @@ export function createVoices(lines, frames) {
      */
     settle(vocals) {
       const each = voices.map(() => []);
+      for (const voice of voices) voice.early = null;
       let ignored = false;
       for (const [i, voice] of voices.entries()) {
         let result = null;
         try {
           if (!voice.usual) {
             voice.usual = voice.create();
-            for (const piece of late) voice.usual.add(...piece);
+            for (const piece of voice.late) voice.usual.add(...piece);
           }
           result = voice.usual.settle();
         } catch (error) {
           if (!i) throw error; // too long without timestamps
         }
-        voice.usual = voice.firm = null;
+        voice.usual = voice.firm = voice.late = null;
         if (!result?.found) {
           if (!i) return { found: null, ignored: false };
           continue;

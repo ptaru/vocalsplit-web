@@ -98,7 +98,7 @@ for (const voice of [false, true]) {
   near(align(lines, hear(lead, [], {}, 32)).found[0][4].start, at(150) - LATE);
 }
 
-// Without timestamps nothing is shown early, and the lead line is still whole. The lyrics must fit better than they do backwards.
+// Without timestamps nothing is shown early in a song this short, and the lead line is still whole. The lyrics must fit better than they do backwards.
 {
   const lines = song.map((own) => ({...own, time: null})), {found, early} = align(lines, hear(lead, backing));
   assert.equal(early, null);

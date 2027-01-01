@@ -102,16 +102,25 @@ let wordSpeed = 0; // times real time; 0 until known
 const wordSync = createWordSync((line, words, alone) => lyrics.time(line, words, alone), (speed) => {
   wordSpeed = speed;
   render();
-}, (lines, words) => {
-  // Lyrics that had no timestamps, or wrong ones. The current line comes first, as breaks open up around it.
-  onScreen = lines;
-  lyrics.set(lines);
+}, (lines, words, complete) => {
+  // Lyrics that had no timestamps, or wrong ones. Without, lines are placed from the start of the song on, so further in they would come
+  // too late and be wrong too often.
+  if (!complete && player.time > OPENING + 2 * (performance.now() - syncedAt) / 1000) return;
+  const isMoved = lyrics.move(lines);
+  // The current line comes first, as breaks open up around it.
+  if (!isMoved) {
+    onScreen = lines;
+    lyrics.set(lines);
+  }
   showLyricsAt(player.time);
-  words.forEach((line, i) => lyrics.time(i, line));
+  words.forEach((line, i) => { if (line) lyrics.time(i, line); });
   showLyricsAt(player.time);
+  if (isMoved) return;
   lyrics.show();
   addSpellings(lines);
 });
+const OPENING = 10; // seconds into a song that count as its start
+let syncedAt = 0; // when word sync was last started, in ms
 let onScreen = null; // the lines given to `lyrics`
 let heard = null; // segments given to word sync; null while it is off
 async function syncWords(lines) {
@@ -122,6 +131,7 @@ async function syncWords(lines) {
   const current = generation;
   if (await wordSync.start(lines, player.length) && current === generation) {
     heard = 0;
+    syncedAt = performance.now();
     listen();
   }
 }
