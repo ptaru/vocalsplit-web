@@ -168,6 +168,11 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;
   outline-offset: -4px; }
 #menu [role=switch] { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
 #menu #autoplay { margin-top: 8px; padding-top: 15px; border-top: 1px solid #ffffff26; }
+/* Filled in by site.sh, so empty when served from the source. */
+#commit { margin-top: 8px; padding: 10px 24px 4px; border-top: 1px solid #ffffff26; font-size: .72rem; color: #ffffff99;
+  text-align: center; -webkit-user-select: text; user-select: text; }
+#commit:empty { display: none; }
+#commit a { color: inherit; }
 .switch { width: 44px; height: 26px; margin: -3px 0; padding: 2px; border-radius: 99px; background: #ffffff38;
   transition: background .2s; }
 .switch::before { content: ''; display: block; width: 22px; height: 22px; border-radius: 50%; background: #fff;
