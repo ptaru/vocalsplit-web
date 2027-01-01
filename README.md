@@ -2,7 +2,7 @@
 
 Turn down the vocals in any song, in your browser. A small neural network separates them on your device with WebGPU, and the audio never leaves it.
 
-It also finds lyrics on [LRCLIB](https://lrclib.net) by title and artist, and WordSync, a second small network, listens to the separated vocals to highlight each word as it is sung.
+It also shows the lyrics in a file's tags, or finds them on [LRCLIB](https://lrclib.net) by title and artist, and WordSync, a second small network, listens to the separated vocals to highlight each word as it is sung.
 
 ```bash
 python3 serve.py  # http://localhost:8765

@@ -4,7 +4,7 @@ import { createBar } from './bar.js';
 import { blur } from './blur.js';
 import { createKaraoke } from './karaoke.js';
 import { createGuide } from './guide.js';
-import { findLyrics, parse } from './lrclib.js';
+import { embeddedLyrics, findLyrics, parse } from './lrclib.js';
 import { createLyrics } from './lyrics.js';
 import { readTags } from './tags.js';
 import { createWordSync } from './words.js';
@@ -24,7 +24,7 @@ let loading = false;
 let generation = 0;
 let opening = null; // AbortController of the song
 let lookup = null; // AbortController of its lyrics search
-let song = null; // what to look up lyrics by; null for an example
+let song = null; // what to look up lyrics by, and whether untimed ones are showing; null for an example
 let findsLyrics = true;
 let artworkPreferred = false;
 let autoplay = true;
@@ -190,13 +190,20 @@ function setLyrics(lines) {
   syncWords(lines);
 }
 
+// Those in the file show even if finding lyrics is off.
 async function addLyrics() {
+  lookup?.abort();
   lookup = new AbortController();
-  const { signal } = lookup;
-  let early = null;
-  const found = await findLyrics(song.tags, song.name, song.length, signal, (untimed) => setLyrics(early = untimed));
-  // Untimed ones can be on screen already.
-  if (!signal.aborted && (!early || (found && found[0].time !== null))) setLyrics(found);
+  const { signal } = lookup, { tags, name, length } = song;
+  const show = (lines) => {
+    const isUntimed = lines !== null && lines[0].time === null;
+    // Untimed ones can be on screen already.
+    if (signal.aborted || (song.untimed && (isUntimed || !lines))) return;
+    song.untimed = isUntimed;
+    setLyrics(lines);
+  };
+  show(await (findsLyrics ? findLyrics(tags, name, length, signal, show)
+    : length.then(() => embeddedLyrics(tags), () => null))); // word sync needs the song
 }
 
 // Indian scripts, Korean, Chinese, Cyrillic and Greek.
@@ -295,8 +302,8 @@ async function open(file, known = null) {
       return player.load(bytes);
     });
     if (!known) {
-      song = { tags, name, length };
-      if (findsLyrics) addLyrics();
+      song = { tags, name, length, untimed: false };
+      addLyrics();
     }
     await length;
     if (current !== generation) return;
@@ -485,7 +492,7 @@ function setFindsLyrics(on) {
 $('find-lyrics').onclick = () => {
   setFindsLyrics(!findsLyrics);
   if (!findsLyrics) lookup?.abort();
-  else if (song && !document.body.classList.contains('has-lyrics')) addLyrics();
+  if (song && (!document.body.classList.contains('has-lyrics') || (findsLyrics && song.untimed))) addLyrics();
   render();
   try {
     localStorage.setItem('find-lyrics', findsLyrics);

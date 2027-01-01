@@ -1,4 +1,4 @@
-// Lyrics from lrclib.net: at most two searches a song, one at a time, and cached.
+// Lyrics from the file's tags, or from lrclib.net: at most two searches a song, one at a time, and cached.
 
 const SEARCH = 'https://lrclib.net/api/search';
 const RETRY_MISS = 7 * 24 * 3600e3;
@@ -140,8 +140,17 @@ const lines = ({ synced, plain, others = [] } = {}) => {
   return plain ? plain.trim().split('\n').map((text) => ({ time: null, text: text.trim() })) : null;
 };
 
-// `length` is a promise for the duration.
-async function lookup(song, length, signal, meanwhile) {
+// Lyrics from a file's tags, as LRC or plain text, in the form that `lines` takes. Also rewrites LRC's variants.
+function embedded(lyrics) {
+  const text = (lyrics ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+    .replace(/<\d+:\d+(?:[.:]\d+)?>/g, '') // times of words
+    .replace(/\[(\d+:\d+):(\d+)\]/g, '[$1.$2]');
+  return { synced: text, plain: text.trim() };
+}
+export const embeddedLyrics = (tags) => lines(embedded(tags.lyrics));
+
+// `length` is a promise for the duration. `own` are untimed lyrics from the file, which only timed ones replace.
+async function lookup(song, length, signal, meanwhile, own) {
   const key = JSON.stringify([song.title, song.artist, song.album]).slice(0, -1);
   const queries = [];
   if (song.artist) queries.push({ track_name: song.title, artist_name: song.artist });
@@ -161,18 +170,22 @@ async function lookup(song, length, signal, meanwhile) {
   const id = `${CACHE}${key},${Math.round(duration)}]`;
   try {
     const saved = JSON.parse(localStorage.getItem(id));
-    if (saved?.found) return saved.found;
-    if (saved && Date.now() - saved.at < RETRY_MISS) return null;
+    if (saved?.found) return saved.found.synced ? saved.found : own ?? saved.found;
+    if (saved && Date.now() - saved.at < RETRY_MISS) return own;
   } catch {}
 
-  let found = null, isSure = true;
+  let found = null, isSure = true, isShown = false;
   for (const query of queries) {
     signal.throwIfAborted();
-    const plain = found, timer = plain && setTimeout(() => signal.aborted || meanwhile(plain), PATIENCE);
+    const plain = found, untimed = own ?? plain;
+    const timer = untimed && !isShown && setTimeout(() => {
+      isShown = true;
+      if (!signal.aborted) meanwhile(untimed);
+    }, PATIENCE);
     try {
       found = best(await (first ?? search(query, signal)), song, duration);
     } catch (error) {
-      if (!plain) throw error;
+      if (!untimed) throw error;
       isSure = false; // there may be timed ones
     } finally {
       clearTimeout(timer);
@@ -185,14 +198,16 @@ async function lookup(song, length, signal, meanwhile) {
   if (isSure) try {
     localStorage.setItem(id, JSON.stringify(found ? { found } : { at: Date.now() }));
   } catch {}
-  return found;
+  return found?.synced ? found : own ?? found;
 }
 
-// Resolves to [{ time, text, others }] (null time if untimed) or null. Never rejects.
+// Timed lyrics in the tags need no search. Resolves to [{ time, text, others }] (null time if untimed) or null. Never rejects.
 // `meanwhile` gets untimed lyrics if finding out whether there are timed ones takes long.
 export function findLyrics(tags, filename, length, signal, meanwhile = () => {}) {
-  const song = describe(tags, filename);
-  const result = queue.then(async () => lines(await lookup(song, length, signal, (plain) => meanwhile(lines(plain))) ?? undefined))
+  const song = describe(tags, filename), mine = embeddedLyrics(tags);
+  if (mine && mine[0].time !== null) return length.then(() => mine, () => null);
+  const own = mine && { plain: embedded(tags.lyrics).plain };
+  const result = queue.then(async () => lines(await lookup(song, length, signal, (plain) => meanwhile(lines(plain)), own) ?? undefined))
     .catch(() => null);
   queue = result;
   return result;

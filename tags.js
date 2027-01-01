@@ -1,4 +1,4 @@
-// Tags and cover from MP3, M4A, FLAC, Ogg, WAV, AIFF and CAF; an empty object if unreadable.
+// Tags, lyrics and cover from MP3, M4A, FLAC, Ogg, WAV, AIFF and CAF; an empty object if unreadable.
 
 const latin1 = (bytes) => new TextDecoder('latin1').decode(bytes);
 const utf8 = (bytes) => new TextDecoder().decode(bytes);
@@ -24,16 +24,64 @@ export async function readTags(file) {
 
 const synchsafe = (b, at) => (b[at] << 21) | (b[at + 1] << 14) | (b[at + 2] << 7) | b[at + 3];
 
-function text(bytes) {
-  const encoding = ['latin1', 'utf-16', 'utf-16be', 'utf-8'][bytes[0]] ?? 'utf-8';
-  return new TextDecoder(encoding).decode(bytes.subarray(1)).replace(/\0+$/, '').split('\0')[0];
+// Timed lyrics are kept over untimed ones, and otherwise the first.
+const isTimed = (lyrics) => /^\s*\[\d+:\d/m.test(lyrics);
+function addLyrics(tags, lyrics) {
+  if (lyrics?.trim() && (!tags.lyrics || (isTimed(lyrics) && !isTimed(tags.lyrics)))) tags.lyrics = lyrics;
+}
+const LYRICS = /^(un)?(synced)? ?lyrics$/i; // what taggers call them where names are free
+
+function decode(bytes, encoding) {
+  const isBig = encoding === 2 || (encoding === 1 && bytes[0] === 0xfe && bytes[1] === 0xff);
+  return new TextDecoder(isBig ? 'utf-16be' : ['latin1', 'utf-16'][encoding] ?? 'utf-8').decode(bytes);
+}
+const text = (bytes) => decode(bytes.subarray(1), bytes[0]).split('\0')[0];
+
+// Where the text that starts at `i` ends, and where what follows it starts.
+function terminated(b, i, encoding) {
+  if (encoding === 1 || encoding === 2) {
+    while (i + 1 < b.length && (b[i] || b[i + 1])) i += 2;
+    return [i, i + 2];
+  }
+  const end = b.indexOf(0, i);
+  return end < 0 ? [b.length, b.length] : [end, end + 1];
+}
+
+// A zero is put after each 0xFF in some tags, so that players don't take it for audio.
+const resynchronise = (b) => b.filter((x, i) => x || b[i - 1] !== 0xff);
+
+// Synchronised lyrics as LRC: encoding, language, unit, type, description, then each text and its time. They can be lines, or
+// syllables with a line break at the start of each line.
+function sylt(b) {
+  if (b[4] !== 2 || b[5] !== 1) return null; // only milliseconds, and only lyrics
+  const parts = [];
+  for (let at = terminated(b, 6, b[0])[1]; at < b.length;) {
+    const [end, next] = terminated(b, at, b[0]);
+    if (next + 4 > b.length) break;
+    parts.push({ words: decode(b.subarray(at, end), b[0]).replace(/\r\n?/g, '\n'), time: uint(b, next, 4) / 1000 });
+    at = next + 4;
+  }
+  const areLines = !parts.some(({ words }) => words.includes('\n'));
+  const lines = [];
+  let isNew = true;
+  for (const { words, time } of parts) {
+    words.split('\n').forEach((piece, i) => {
+      if (i || areLines) isNew = true;
+      if (!piece && !areLines) return;
+      if (isNew) lines.push({ time, words: '' });
+      lines.at(-1).words += piece;
+      isNew = false;
+    });
+  }
+  return lines.map(({ time, words }) => `[${Math.floor(time / 60)}:${(time % 60).toFixed(3)}]${words}`).join('\n');
 }
 
 function id3(b) {
   const version = b[3], short = version === 2;
+  if (b[5] & 0x80 && version < 4) b = resynchronise(b);
   const names = short
-    ? { TT2: 'title', TP1: 'artist', TAL: 'album', PIC: 'cover' }
-    : { TIT2: 'title', TPE1: 'artist', TALB: 'album', APIC: 'cover' };
+    ? { TT2: 'title', TP1: 'artist', TAL: 'album', PIC: 'cover', ULT: 'lyrics', SLT: 'timed', TXX: 'other' }
+    : { TIT2: 'title', TPE1: 'artist', TALB: 'album', APIC: 'cover', USLT: 'lyrics', SYLT: 'timed', TXXX: 'other' };
   const tags = {};
   let at = 10;
   if (b[5] & 0x40) at += version === 4 ? synchsafe(b, 10) : uint(b, 10, 4) + 4;
@@ -41,19 +89,25 @@ function id3(b) {
   while (at + header <= b.length && b[at]) {
     const id = latin1(b.subarray(at, at + (short ? 3 : 4)));
     const size = short ? uint(b, at + 3, 3) : version === 4 ? synchsafe(b, at + 4) : uint(b, at + 4, 4);
-    const data = b.subarray(at + header, at + header + size);
+    let data = b.subarray(at + header, at + header + size);
+    if (version === 4) {
+      const flags = b[at + 9];
+      if (flags & 1) data = data.subarray(4); // its length
+      if (flags & 2) data = resynchronise(data);
+    }
     const key = names[id];
     if (key === 'cover') {
       // encoding, MIME type (3 letters in v2.2), picture type, description, data
       let i = short ? 4 : data.indexOf(0, 1) + 1;
-      i += 1;
-      if (data[0] === 1 || data[0] === 2) {
-        while (i + 1 < data.length && (data[i] || data[i + 1])) i += 2;
-        i += 2;
-      } else {
-        i = data.indexOf(0, i) + 1;
-      }
-      tags.cover = image(data.slice(i));
+      tags.cover = image(data.slice(terminated(data, i + 1, data[0])[1]));
+    } else if (key === 'lyrics') {
+      // encoding, language, description, lyrics
+      addLyrics(tags, decode(data.subarray(terminated(data, 4, data[0])[1]), data[0]).split('\0')[0]);
+    } else if (key === 'timed') {
+      addLyrics(tags, sylt(data));
+    } else if (key === 'other') {
+      const [end, next] = terminated(data, 1, data[0]);
+      if (LYRICS.test(decode(data.subarray(1, end), data[0]))) addLyrics(tags, decode(data.subarray(next), data[0]).split('\0')[0]);
     } else if (key) {
       tags[key] = text(data);
     }
@@ -87,6 +141,7 @@ function comments(b) {
     const [key, ...value] = utf8(b.subarray(i + 4, i + 4 + length)).split('=');
     const name = { TITLE: 'title', ARTIST: 'artist', ALBUM: 'album' }[key.toUpperCase()];
     if (name) tags[name] = value.join('=');
+    if (LYRICS.test(key)) addLyrics(tags, value.join('='));
     if (key.toUpperCase() === 'METADATA_BLOCK_PICTURE') {
       tags.cover = picture(Uint8Array.from(atob(value.join('=')), (c) => c.charCodeAt(0)));
     }
@@ -168,7 +223,7 @@ async function caf(read, length) {
       const words = utf8((await read(at + 12, at + 12 + size)).subarray(4)).split('\0');
       const tags = {};
       for (let i = 0; i + 1 < words.length; i += 2) {
-        if (['title', 'artist', 'album'].includes(words[i])) tags[words[i]] = words[i + 1];
+        if (['title', 'artist', 'album', 'lyrics'].includes(words[i])) tags[words[i]] = words[i + 1];
       }
       return tags;
     }
@@ -210,7 +265,8 @@ function ilst(moov) {
   const items = boxes(list), tags = {};
   // Data box: type, locale, value.
   const value = (name) => items[name] && boxes(items[name]).data?.slice(8);
-  for (const [name, key] of [['\u00a9nam', 'title'], ['\u00a9ART', 'artist'], ['\u00a9alb', 'album']]) {
+  for (const [name, key] of [['\u00a9nam', 'title'], ['\u00a9ART', 'artist'], ['\u00a9alb', 'album'],
+    ['\u00a9lyr', 'lyrics']]) {
     const bytes = value(name);
     if (bytes) tags[key] = utf8(bytes);
   }
