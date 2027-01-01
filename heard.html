@@ -1,0 +1,29 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>What WordSync hears</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px/1.5 system-ui;max-width:1100px;margin:24px auto;padding:0 16px}
+audio{width:100%;position:sticky;top:0}
+.row{display:flex;gap:12px;padding:2px 0}.row time{opacity:.5;width:3.5em;flex:none;font-variant-numeric:tabular-nums}
+.w{cursor:pointer;overflow-wrap:anywhere;margin-right:.35em;display:inline-block}.w.now{background:#fb0;color:#000}
+.line>div{min-width:0}.line{display:grid;grid-template-columns:3.5em 5fr 5fr 4fr;gap:4px 20px;padding:6px 0;border-top:1px solid #8883}
+.line>time,.line small{opacity:.55;font-variant-numeric:tabular-nums}.line small{display:block}
+.head{font-weight:600;border:0}.behind{font-style:italic}
+.lost{text-decoration:underline wavy #e33;text-underline-offset:4px}
+#raw{font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap;word-break:break-all;opacity:.7}
+</style>
+<h1>What WordSync hears</h1>
+<p>No lyrics go in: this takes the likeliest letter every 20 ms, and splits words where the network thinks one starts (it seldom writes spaces). Faint words are unsure ones. Click a word to hear it.</p>
+<p><label>Song <input type="file" id="file" accept="audio/*"></label>
+<button data-song="discipline">Discipline</button> <button data-song="echoplex">Echoplex</button>
+<label><input type="checkbox" id="mix"> skip separation (listen to the full mix)</label></p>
+<p><label>Lyrics for it <input type="file" id="lyrics" accept=".lrc,.txt" disabled></label>
+<button id="find" disabled>Find on LRCLIB, as the app does</button></p>
+<p id="status"></p><p id="verdict"></p>
+<audio id="player" controls></audio>
+<div id="table" hidden>
+<p><span class="lost">Underlined</span> under Heard: the aligner put nothing there. Under Aligner: it put a word where less than half of its letters were heard. Syllable counts are rough.</p>
+<div class="line head"><span></span><span>Heard</span><span>Aligner</span><span>Written</span></div>
+<div id="lines"></div></div>
+<div id="plain"><h2>Lead</h2><div id="lead"></div><h2>Backing</h2><div id="back"></div></div>
+<details><summary>Raw frames (lead, · = blank)</summary><div id="raw"></div></details>
+<script type="module" src="./heard.js"></script>
