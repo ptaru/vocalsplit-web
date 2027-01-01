@@ -281,6 +281,7 @@ async function open(file, known = null) {
 
   const name = file.name.replace(/\.[^.]+$/, '');
   $('name').textContent = file.name;
+  fitName();
   $('format').textContent = file.name.includes('.') ? file.name.split('.').pop().toUpperCase() : '';
   render();
 
@@ -453,6 +454,14 @@ $('art').onclick = () => {
   artworkPreferred = !artworkPreferred;
   showLyrics();
 };
+// Safari cuts off the end of the name's capsule unless it is a whole number of pixels wide.
+function fitName() {
+  const capsule = $('file-name');
+  capsule.style.width = '';
+  capsule.style.width = `${Math.ceil(capsule.getBoundingClientRect().width)}px`;
+}
+fitName();
+addEventListener('resize', fitName);
 function showMenu(open) {
   // Measured each time, as the font size can change.
   const items = $('menu').querySelector('.items');
