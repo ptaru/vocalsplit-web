@@ -37,6 +37,9 @@ const SURE = 0.6;
 const DOUBT = -2.3; // mean score below which timestamps may be wrong, so the lyrics are also tried without them
 const GAIN = 0.3; // and by how much that must improve it for them to be ignored,
 const AGREE = 0.4; // unless this share of the lines still starts within a second of them. Lines may fit a repeat of theirs better
+// Mean score below which a line is not where its timestamp says, though the others may be: some copies stamp the first line after an
+// instrumental where that begins. It is then looked for anywhere between its neighbours, and moves there if its score gets better by REGAIN.
+const LOST = -4, REGAIN = 2;
 const LOOSE = 0.1; // share of lines over a second from where their timestamps put them, above which other copies' are tried
 export const LARGEST = 1e8; // frames x letters that lyrics without timestamps may take, at two bytes each
 const FLOOR = -12; // log-probabilities are raised to this, so one bad frame cannot rule out a path
@@ -302,6 +305,39 @@ export function createAligner(lines, frames, classes, prior = PRIOR, placing = f
     return found && { found, clarity: again.clarity };
   }
 
+  // `found` with each run of LOST lines placed by the audio alone, between the lines around it, if that suits them far better.
+  function regained(found, stamps) {
+    const index = (seconds) => Math.min(frames, Math.max(0, Math.round(seconds / FRAME)));
+    const isLost = found.map((words) => mean([words]) < LOST), endOf = (words) => Math.max(...words.map(({ end }) => end));
+    const starts = isLost.includes(true) && pieces[0][3] ? pieces.flatMap((piece) => [...piece[3]]) : null;
+    const result = [...found];
+    for (let next = 0; next < found.length; next++) {
+      const first = next;
+      while (isLost[next]) next++;
+      if (next === first) continue;
+      const begin = first ? index(endOf(found[first - 1])) : 0, stop = next < found.length ? index(found[next][0].start - BIAS) : frames;
+      const some = stamps.slice(first, next).map(({ words, copied }) => ({ time: null, words, copied }));
+      if (begin >= stop || (stop - begin) * some.flatMap(({ words }) => words.flat()).length > LARGEST) continue;
+      const letters = new Float32Array((stop - begin) * classes);
+      for (let at = begin; at < stop; at++) letters.set(values[at], (at - begin) * classes);
+      const free = createAligner(some, stop - begin, classes);
+      free.add(letters, hushed.slice(begin, stop), powers.slice(begin, stop), starts?.slice(begin, stop), closing.slice(begin, stop));
+      const better = free.finish(), offset = begin * FRAME;
+      if (!better || mean(better) < mean(found.slice(first, next)) + REGAIN) continue;
+      better.forEach((words, i) => {
+        result[first + i] = words.map((word) => ({ ...word, start: word.start + offset, end: word.end + offset, letters: word.letters.map((at) => at + offset) }));
+        result[first + i][0].moved = true;
+      });
+      // The pauses around them are others now.
+      for (let i = first; i <= Math.min(next, found.length - 1); i++) {
+        const from = i ? endOf(result[i - 1]) : 0, [word, ...rest] = result[i], gap = hushed.slice(index(from), index(word.start));
+        const afterBreak = word.start - from >= BREAK && (!i || (gap.length > 0 && gap.filter(Boolean).length >= EMPTY * gap.length));
+        result[i] = [{ ...word, afterBreak }, ...rest];
+      }
+    }
+    return result;
+  }
+
   // Whether lyrics that were aligned without timestamps are the song's.
   function belong(clarity, least) {
     const backwards = retry(lines.map(({ words }) => ({ time: null, words: words.map((word) => word.toReversed()).reverse() })).reverse());
@@ -456,7 +492,8 @@ export function createAligner(lines, frames, classes, prior = PRIOR, placing = f
         if (worse && belong(free.clarity, SURE)) return { found: free.found, ignored: true };
       }
       const steady = found && unsteadiness(found, stamps) < STEADY;
-      return { found: (steady && retry(stamps, FIRM)?.found) || found, ignored: false };
+      const held = (steady && retry(stamps, FIRM)?.found) || found;
+      return { found: held && regained(held, stamps), ignored: false };
     },
 
     /** The first lines, as far as every path that is still possible agrees on them. */

@@ -225,7 +225,10 @@ export function createVoices(lines, frames) {
         ignored ||= result.ignored;
         for (const line of voice.used) each[i][line] = result.found[voice.aligned.indexOf(line)];
       }
-      const [lead, behind = []] = each, isLost = (line, i) => isClosed(line) && !behind[i];
+      const [lead, behind = []] = each;
+      // If only one of the passes moved a line, its brackets may be far from the rest.
+      lines.forEach((line, i) => { if (isClosed(line) && behind[i] && !behind[i][0].moved !== !lead[i][0].moved) delete behind[i]; });
+      const isLost = (line, i) => isClosed(line) && !behind[i];
       const found = join(lead, behind, lines).map((words, i) => words ?? (isLost(lines[i], i) ? lead[i] : []));
       const moved = earlier(found, lines);
       // Backing vocals over the lead are found as such, so only the lead's words are looked at for held ones.
