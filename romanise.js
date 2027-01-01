@@ -1,10 +1,18 @@
 // Port of VidCore's LyricsRomanisation.swift, for singing along. No Japanese: kanji need a large dictionary.
 
+import { expandRepeats, thaiOrLao } from './thai.js';
+
 const INDIAN = ['devanagari', 'bengali', 'gurmukhi', 'gujarati', 'odia', 'tamil', 'telugu', 'kannada', 'malayalam'];
 
 function scriptOf(character) {
   const code = character.codePointAt(0);
   if ([0x964, 0x965, 0x970].includes(code)) return null; // shared punctuation
+  if (code >= 0xD80 && code < 0xE00) return 'sinhala';
+  if ([0xE2F, 0xE3F, 0xE4F, 0xE5A, 0xE5B, 0xEAF, 0x10FB].includes(code)) return null; // punctuation
+  if (code >= 0xE00 && code < 0xF00) return code < 0xE80 ? 'thai' : 'lao';
+  if (code >= 0x531 && code <= 0x587 && ![0x557, 0x558, 0x559, 0x560].includes(code)) return 'armenian';
+  if (code >= 0x780 && code < 0x7C0) return 'thaana';
+  if ((code >= 0x10A0 && code < 0x1100) || (code >= 0x1C90 && code < 0x1CC0) || (code >= 0x2D00 && code < 0x2D30)) return 'georgian';
   if (code >= 0x900 && code < 0xD80) return INDIAN[(code - 0x900) >> 7];
   if (code === 0x37E || code === 0x387 || (code >= 0x482 && code <= 0x489)) return null; // punctuation and signs
   if ((code >= 0x370 && code < 0x400) || (code >= 0x1F00 && code < 0x2000)) return 'greek';
@@ -17,8 +25,11 @@ function scriptOf(character) {
 
 const PUNCTUATION = {
   '、': ', ', '，': ', ', '。': '. ', '！': '! ', '？': '? ', '　': ' ', '・': ' ', '：': ': ',
-  '（': ' (', '）': ') ', '「': ' “', '」': '” ', '『': ' “', '』': '” ', '।': '.', '॥': '.', '॰': '.',
+  '（': ' (', '）': ') ', '「': ' “', '」': '” ', '『': ' “', '』': '” ', '।': '.', '॥': '.', '॰': '.', 'ฯ': '', '։': '.', '،': ',', '؟': '?',
 };
+
+// Written without spaces between words, so text beside it can run straight on.
+const isUnspaced = (script) => ['han', 'thai', 'lao'].includes(script);
 
 // One entry a line (null if nothing to romanise), or null if none has any. `forSync` spells some sounds that are left out on
 // screen.
@@ -33,7 +44,7 @@ export async function romanise(lines, forSync = false) {
   const japanese = kana > 0 && kana * 10 >= han;
   const chinese = han > 0 && !japanese ? await loadChinese() : null;
   const language = cyrillicLanguage(lines);
-  const result = lines.map((line) => romaniseLine(line, chinese, language, forSync));
+  const result = lines.map((line, i) => romaniseLine(expandRepeats(line, lines[i - 1]), chinese, language, forSync));
   return result.some((line) => line !== null) ? result : null;
 }
 
@@ -45,10 +56,11 @@ function romaniseLine(line, chinese, language, forSync) {
   function flush() {
     if (!script) output += run;
     else if (run) {
-      // Chinese has no spaces.
-      if (script === 'han' && /[\p{L}\p{N}]$/u.test(output)) output += ' ';
+      if (isUnspaced(script) && /[\p{L}\p{N}]$/u.test(output)) output += ' ';
       output += script === 'han' ? chinese(run) : script === 'hangul' ? korean(run)
-        : script === 'cyrillic' ? cyrillic(run, language, forSync) : script === 'greek' ? greek(run) : indian(run, script);
+        : script === 'cyrillic' ? cyrillic(run, language, forSync) : script === 'greek' ? greek(run)
+          : script === 'thai' || script === 'lao' ? thaiOrLao(run, script === 'lao') : script === 'armenian' ? armenian(run)
+            : script === 'georgian' ? georgian(run) : script === 'thaana' ? dhivehi(run) : indian(run, script);
       changed = true;
     }
     run = '';
@@ -60,10 +72,10 @@ function romaniseLine(line, chinese, language, forSync) {
     if (!next && (script === 'greek' || script === 'cyrillic') && /\p{M}/u.test(character)) next = script;
     if (next === 'kana' || (next === 'han' && !chinese)) next = null;
     if (next !== script) {
-      const wasHan = script === 'han';
+      const wasUnspaced = isUnspaced(script);
       flush();
       script = next;
-      if (wasHan && /[\p{L}\p{N}]/u.test(character)) output += ' ';
+      if (wasUnspaced && /[\p{L}\p{N}]/u.test(character)) output += ' ';
     }
     // A Greek question mark looks like a semicolon.
     run += next ? character : isGreek && character === ';' ? '?' : PUNCTUATION[character] ?? character;
@@ -201,6 +213,81 @@ function greek(run) {
   return output;
 }
 
+// MARK: Armenian and Georgian
+
+const ARMENIAN = {
+  ա: 'a', բ: 'b', գ: 'g', դ: 'd', ե: 'e', զ: 'z', է: 'e', ը: 'y', թ: 't', ժ: 'zh', ի: 'i', լ: 'l', խ: 'kh', ծ: 'ts', կ: 'k', հ: 'h',
+  ձ: 'dz', ղ: 'gh', ճ: 'ch', մ: 'm', յ: 'y', ն: 'n', շ: 'sh', ո: 'o', չ: 'ch', պ: 'p', ջ: 'j', ռ: 'r', ս: 's', վ: 'v', տ: 't',
+  ր: 'r', ց: 'ts', ւ: 'v', փ: 'p', ք: 'k', օ: 'o', ֆ: 'f',
+};
+// Words that don't begin as others with their letter do: "who", "and" and the forms of "to be".
+const ARMENIAN_WORDS = { ով: 'ov', և: 'yev', եմ: 'em', ենք: 'enk', եք: 'ek', են: 'en' };
+
+// As in the east.
+function armenian(run) {
+  // The marks for stress and questions sit inside a word, on the vowel that is stressed.
+  const ending = (run.includes('՝') ? ',' : '') + (run.includes('՞') ? '?' : '');
+  const letters = [...run.replace(/[՚-՟]/g, '').replace(/եւ/g, 'և')], lower = letters.map((letter) => letter.toLowerCase());
+  const word = lower.join('');
+  if (ARMENIAN_WORDS[word]) return ARMENIAN_WORDS[word] + ending;
+  let output = '';
+  for (let i = 0; i < letters.length; i++) {
+    const letter = lower[i];
+    let latin = ARMENIAN[letter] ?? letter;
+    if (letter === 'ո' && lower[i + 1] === 'ւ') latin = 'u';
+    else if (letter === 'և') latin = !i || /[աեէըիոօւ]/.test(lower[i - 1]) ? 'yev' : 'ev';
+    else if (!i && letter === 'ե') latin = 'ye';
+    else if (!i && letter === 'ո') latin = 'vo';
+    output += cased(latin, letters, i);
+    if (latin === 'u') i++;
+  }
+  return output + ending;
+}
+
+const GEORGIAN = {
+  ა: 'a', ბ: 'b', გ: 'g', დ: 'd', ე: 'e', ვ: 'v', ზ: 'z', თ: 't', ი: 'i', კ: 'k', ლ: 'l', მ: 'm', ნ: 'n', ო: 'o', პ: 'p', ჟ: 'zh',
+  რ: 'r', ს: 's', ტ: 't', უ: 'u', ფ: 'p', ქ: 'k', ღ: 'gh', ყ: 'q', შ: 'sh', ჩ: 'ch', ც: 'ts', ძ: 'dz', წ: 'ts', ჭ: 'ch', ხ: 'kh',
+  ჯ: 'j', ჰ: 'h',
+};
+const georgian = (run) => [...run.toLowerCase()].map((letter) => GEORGIAN[letter] ?? letter).join('');
+
+// MARK: Dhivehi
+
+// From U+0780, in the usual Latin spelling of the Maldives, as in "dhivehi" and "raajje".
+const THAANA = ['h', 'sh', 'n', 'r', 'b', 'lh', 'k', '', 'v', 'm', 'f', 'dh', 'th', 'l', 'g', 'gn', 's', 'd', 'z', 't', 'y', 'p', 'j', 'ch',
+  'th', 'h', 'kh', 'dh', 'z', 'sh', 's', 'dh', 't', 'z', '', 'gh', 'q', 'w', 'a', 'aa', 'i', 'ee', 'u', 'oo', 'e', 'ey', 'o', 'oa'];
+const SUKUN = '\u07B0';
+
+function dhivehi(run) {
+  const letters = [...run];
+  let output = '', doubles = false;
+  letters.forEach((letter, i) => {
+    const at = letter.codePointAt(0) - 0x780, isVowel = at >= 0x26 && at < 0x30;
+    if (letter === SUKUN) return;
+    let sound = letter === '\u07B1' ? 'n' : THAANA[at];
+    if (sound === undefined) output += letter;
+    else if (isVowel) output += sound;
+    else {
+      if (doubles) sound = sound.slice(0, 1) + sound;
+      doubles = false;
+      if (letters[i + 1] === SUKUN) {
+        const isLast = i + 2 >= letters.length;
+        // Without a vowel, these double the consonant after them, or end the word in a breath.
+        if (letter === 'އ' || letter === 'ށ') {
+          sound = isLast ? 'h' : '';
+          doubles = !isLast;
+        } else if (letter === 'ތ') {
+          const afterI = output.endsWith('i');
+          sound = isLast ? (afterI ? 'y' : 'iy') : afterI ? '' : 'i';
+          doubles = !isLast;
+        }
+      }
+      output += sound;
+    }
+  });
+  return output;
+}
+
 // MARK: Indian languages
 
 // These Unicode blocks share a layout, so one ISO 15919 table serves all.
@@ -217,12 +304,48 @@ const EXTRA = {
   ৎ: 't', ৰ: 'r', ৱ: 'w', ੜ: 'ṛ', ୟ: 'ẏ', ୱ: 'ẇ', ೞ: 'ḻ', ॲ: 'æ',
   ൺ: 'ṇ', ൻ: 'n', ർ: 'r', ൽ: 'l', ൾ: 'ḷ', ൿ: 'k',
 };
-const VOWEL = /^([aāiīuūeēoōĕŏæ]|ai|au|[rl]̥̄?)$/u;
+const VOWEL = /^([aāiīuūeēoōĕŏæǣ]|ai|au|[rl]̥̄?)$/u;
 
 const isVowel = (sound) => !!sound?.vowel;
 const isConsonant = (sound) => !!sound && !sound.vowel && !sound.nasal && !sound.breaks;
 
+// Sinhala has a layout of its own.
+const SINHALA = new Map(Object.entries({
+  0xD85: 'a ā æ ǣ i ī u ū ṛ ṝ ḷ ḹ e ē ai o ō au',
+  0xD9A: 'k kh g gh ṅ n̆g c ch j jh ñ gn n̆j ṭ ṭh ḍ ḍh ṇ n̆ḍ t th d dh n - n̆d p ph b bh m m̆b y r - l - - v ś ṣ s h ḷ f',
+  0xDCF: 'ā æ ǣ i ī u - ū - ṛ e ē ai o ō au ḷ',
+  0xDF2: 'ṝ ḹ',
+}).flatMap(([start, sounds]) => sounds.split(' ').map((sound, i) => [Number(start) + i, sound])));
+
+function splitSinhala(word) {
+  const sounds = [];
+  const add = (text) => sounds.push({ text, vowel: VOWEL.test(text), nasal: text === 'ṁ', breaks: !/^\p{L}/u.test(text) });
+  let inherent = false;
+  const settle = () => {
+    if (inherent) add('a');
+    inherent = false;
+  };
+  for (const character of word) {
+    const code = character.codePointAt(0), sound = SINHALA.get(code);
+    if (code === 0xDCA) inherent = false;
+    else if (code >= 0xDCF && sound) {
+      inherent = false;
+      add(sound);
+    } else {
+      settle();
+      const isConsonant = code >= 0xD9A && code < 0xDCA && sound;
+      // A nasal that begins a stop is a sound of its own.
+      const parts = isConsonant && /^[nm]̆/.test(sound) ? [sound[0], sound.slice(2)] : isConsonant && sound === 'gn' ? ['g', 'n'] : [sound ?? { 0xD82: 'ṁ', 0xD83: 'ḥ' }[code] ?? character];
+      parts.forEach(add);
+      inherent = !!isConsonant;
+    }
+  }
+  settle();
+  return sounds;
+}
+
 function split(word, script) {
+  if (script === 'sinhala') return splitSinhala(word);
   const sounds = [], anusvaras = new Set();
   const add = (text) => sounds.push({ text, vowel: VOWEL.test(text), nasal: text === 'ṁ', breaks: !/^\p{L}/u.test(text) });
   // A consonant has an "a" unless a vowel sign or virama follows.
@@ -343,7 +466,9 @@ function indian(word, script) {
       case 'ā': return (short ? 'a' : 'aa') + (['e', 'ē'].includes(next?.text) ? 'y' : '');
       // "mēṁ" is "mein", "hamēṁ" is "hamein".
       case 'ē': return script === 'devanagari' && next?.nasal && i + 2 === sounds.length ? 'ei' : 'e';
-      case 'ṛ': return northern ? 'd' : 'r';
+      case 'ṛ': case 'ṝ': return script === 'sinhala' ? 'ru' : northern ? 'd' : 'r'; // a vowel in Sinhala
+      case 'æ': case 'ǣ': return 'ae';
+      case 'v': return script === 'sinhala' ? 'w' : 'v';
       case 'ṛh': return northern ? 'dh' : 'rh';
       case 'i': return isVowel(next) ? 'iy' : 'i';
       case 'ī': return isVowel(next) ? 'iy' : short ? 'i' : 'ee';
@@ -359,7 +484,7 @@ function indian(word, script) {
       case 'ḻ': return 'zh';
       case 'j': return next?.text === 'ñ' && !malayalam ? 'g' : 'j';
       case 'ñ': return previous?.text === 'j' && (northern || bengali) ? 'y' : 'n';
-      case 't': return malayalam && next?.text !== 't' ? 'th' : 't';
+      case 't': return (malayalam || script === 'sinhala') && next?.text !== 't' ? 'th' : 't';
       case 'ṟ': return malayalam && (['n', 'ṉ', 'ṟ'].includes(previous?.text) || next?.text === 'ṟ') ? 't' : 'r';
       default: return unaccented(text);
     }
