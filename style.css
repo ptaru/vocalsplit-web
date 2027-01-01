@@ -144,20 +144,28 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;
 #lyrics.plain { padding: 8cqh 16px; }
 #lyrics.plain > * { font-size: 1.3rem; padding: 3px 0; }
 .lyrics-shown #lyrics-frame { visibility: visible; opacity: 1; translate: none; }
-#more-slot { position: relative; z-index: 2; flex: none; }
-#menu { position: absolute; top: -6px; right: 0; min-width: 200px; padding: 8px 0;
-  border-radius: 28px; }
-/* Parts fade separately: fading the whole would leave the glass nothing to blur. */
-#menu { transform-origin: 100% 6px; transition: scale .38s var(--spring),
-  background-color .2s, box-shadow .2s, visibility .38s; }
-#menu button, #menu::before { transition: opacity .2s; }
-#menu[hidden] { display: block; visibility: hidden; scale: .2; background-color: #fff0;
-  box-shadow: none; }
-#menu[hidden] button, #menu[hidden]::before { opacity: 0; }
-#menu[hidden] { transition: scale .12s ease-in, background-color .07s .05s, box-shadow .07s .05s,
-  visibility 0s .12s; }
-#menu[hidden] button, #menu[hidden]::before { transition: opacity .07s .05s; }
-#menu button { display: block; width: 100%; padding: 11px 24px; text-align: left; white-space: nowrap; }
+#more-slot { position: relative; z-index: 4; flex: none; }
+/* The menu is the button's own glass, grown from its circle. app.js measures the size to grow to. */
+#menu { position: absolute; top: 0; right: 0; width: var(--width); height: var(--height);
+  border-radius: 28px; transition: width .38s var(--spring), height .38s var(--spring), border-radius .38s; }
+/* Clipped here: on the glass, Safari would cut off its shadow. */
+#menu .clip { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; corner-shape: inherit;
+  isolation: isolate; }
+#menu .items { position: absolute; top: 0; right: 0; width: max-content; min-width: 200px; padding: 8px 0;
+  transition: opacity .25s .06s; }
+#menu[hidden] { display: block; visibility: hidden; width: var(--button); height: var(--button);
+  border-radius: calc(var(--button) / 2);
+  transition: width .26s var(--smooth), height .26s var(--smooth), border-radius .26s, visibility 0s .26s; }
+#menu[hidden] .items { opacity: 0; transition: opacity .1s; }
+/* Above the menu, so that the dots can fade over it. The glass comes back once the menu is a circle again. */
+#more { position: relative; z-index: 1; transition: background-color 0s .26s, box-shadow 0s .26s,
+  -webkit-backdrop-filter 0s .26s, backdrop-filter 0s .26s; }
+#more svg { transition: opacity .2s .1s; }
+#more[aria-expanded=true] { pointer-events: none; background-color: #fff0; box-shadow: none;
+  -webkit-backdrop-filter: none; backdrop-filter: none; transition: none; }
+#more[aria-expanded=true] svg { opacity: 0; transition: opacity .1s; }
+#menu button { display: block; width: 100%; padding: 11px 24px; text-align: left; white-space: nowrap;
+  outline-offset: -4px; }
 #menu [role=switch] { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
 #menu #autoplay { margin-top: 8px; padding-top: 15px; border-top: 1px solid #ffffff26; }
 .switch { width: 44px; height: 26px; margin: -3px 0; padding: 2px; border-radius: 99px; background: #ffffff38;
@@ -276,7 +284,11 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;
 @supports (corner-shape: superellipse(1.5)) {
   .picture, #menu, #format, .bar, #unsupported, #silent { corner-shape: superellipse(1.5); }
   .picture { border-radius: 21px; }
-  #menu { border-radius: 36px; }
+  #menu { border-radius: 36px;
+    transition: width .38s var(--spring), height .38s var(--spring), border-radius .38s, corner-shape .38s; }
+  #menu[hidden] { border-radius: calc(var(--button) / 2); corner-shape: round;
+    transition: width .26s var(--smooth), height .26s var(--smooth), border-radius .26s, corner-shape .26s,
+      visibility 0s .26s; }
   #unsupported, #silent { border-radius: 23px; }
   #format { border-radius: 6.5px; }
   .bar { border-radius: 10px; }

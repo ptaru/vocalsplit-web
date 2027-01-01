@@ -454,6 +454,10 @@ $('art').onclick = () => {
   showLyrics();
 };
 function showMenu(open) {
+  // Measured each time, as the font size can change.
+  const items = $('menu').querySelector('.items');
+  $('menu').style.setProperty('--width', `${items.offsetWidth}px`);
+  $('menu').style.setProperty('--height', `${items.offsetHeight}px`);
   $('menu').hidden = !open;
   $('more').setAttribute('aria-expanded', open);
   renderGuide();

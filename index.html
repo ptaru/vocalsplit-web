@@ -26,10 +26,14 @@
       <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
     </button>
     <div id="menu" class="glass" hidden>
-      <button data-stem="vocals" data-name="Vocals" disabled>Export vocals</button>
-      <button data-stem="instrumental" data-name="Instrumental" disabled>Export instrumental</button>
-      <button id="autoplay" role="switch" aria-checked="true">Autoplay<span class="switch"></span></button>
-      <button id="find-lyrics" role="switch" aria-checked="true">Find lyrics<span class="switch"></span></button>
+      <div class="clip">
+        <div class="items">
+          <button data-stem="vocals" data-name="Vocals" disabled>Export vocals</button>
+          <button data-stem="instrumental" data-name="Instrumental" disabled>Export instrumental</button>
+          <button id="autoplay" role="switch" aria-checked="true">Autoplay<span class="switch"></span></button>
+          <button id="find-lyrics" role="switch" aria-checked="true">Find lyrics<span class="switch"></span></button>
+        </div>
+      </div>
     </div>
     <button id="note-export" class="note"><span>You can save the stems</span><svg viewBox="0 0 34 30"><path class="line" d="M2 22C16 23 25 16 25 3M19 9L25 2.5L31 9"/></svg></button>
   </div>
