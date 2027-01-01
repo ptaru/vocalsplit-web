@@ -44,6 +44,27 @@ assert.equal(placed(lyrics(tokens.toReversed()), 2100, 100).length, 0, 'another 
   whole.forEach(([{start}], i) => assert(Math.abs(start - at(3 * i) * 0.02 - 0.015 + LATE) < 0.03));
 }
 
+// With every third line a backing vocal, lines are still placed early, and the whole song's answer is the same.
+{
+  const own = hear(32), isBacking = (i) => i % 3 === 1, heard = new Float32Array(FRAMES * 64).fill(-10);
+  for (let i = 0; i < FRAMES; i++) for (const voice of [0, 1]) {
+    const line = Math.floor((i - 100) / 200), sings = i >= 100 && line < 10 && isBacking(line) === !!voice, to = i * 64 + voice * 32;
+    if (sings) heard.set(own.subarray(i * 32, (i + 1) * 32), to);
+    else { heard[to] = -0.01; heard.fill(0, to + 29, to + 32); }
+  }
+  const voices = createVoices(lyrics(tokens).map((line, i) => ({...line, backing: isBacking(i)})), FRAMES);
+  let early = null;
+  for (let from = 0; from < FRAMES; from += 500) {
+    const to = Math.min(FRAMES, from + 500), count = to - from;
+    voices.add(heard.subarray(from * 64, to * 64), Array(count).fill(false), Array(count).fill(1));
+    if (!voices.done) early = voices.early() ?? early;
+  }
+  assert(early?.filter(Boolean).length >= 4);
+  const whole = voices.settle(new Float32Array(FRAMES * 320)).found;
+  whole.forEach(([{start}], i) => assert(Math.abs(start - at(3 * i) * 0.02 - 0.015 + LATE) < 0.03));
+  early.forEach((words, i) => assert(!words || Math.abs(words[0].start - whole[i][0].start) < 0.03));
+}
+
 // On the page, lines without a place come last, are never lit, and can't be jumped to. The last with one goes out when it is over.
 {
   class Element {

@@ -21,8 +21,13 @@ const ENOUGH = 5; // lead lines that can show how far the timestamps are out as 
 
 const chance = (score) => Math.max(LEAST, -Math.log1p(Math.exp(-score)));
 
-/** Turns the network's frames, in order, into scores for the aligner: { letters, starts, ends } of the lead, and of both voices. */
-function createScorer(hasVoices) {
+/**
+ * Turns the network's frames, in order, into scores for the aligner: { letters, starts, ends } of the lead, and of both voices. `clear` is the
+ * latter for lines placed early: silent only when neither voice sings, and letters as clear as the voice that sings them. In `both`, one
+ * voice's letters are no likelier than the other's silence. That is right for a whole song, but early on, lines are only placed if they
+ * explain the letters heard.
+ */
+function createScorer(hasVoices, places) {
   const before = {}; // the last frame's chance of a start
   const score = (name, count, letters, chanceOf) => {
     const starts = new Float32Array(count), ends = new Float32Array(count);
@@ -36,20 +41,19 @@ function createScorer(hasVoices) {
   };
   return (frames) => {
     const width = hasVoices ? 2 * VOICE : VOICE, count = frames.length / width;
-    const own = new Float32Array(count * LETTERS), both = hasVoices && new Float32Array(count * LETTERS);
+    const own = new Float32Array(count * LETTERS), both = hasVoices && new Float32Array(count * LETTERS), clear = both && places && new Float32Array(count * LETTERS);
     for (let i = 0; i < count; i++) {
       for (let k = 0; k < LETTERS; k++) {
         const a = own[i * LETTERS + k] = frames[i * width + k];
         if (!both) continue;
         const b = frames[i * width + VOICE + k];
         both[i * LETTERS + k] = Math.max(a, b) + Math.log1p(Math.exp(-Math.abs(a - b))) - Math.LN2;
+        if (clear) clear[i * LETTERS + k] = k ? Math.max(a, b) : Math.min(a, b);
       }
     }
     const lead = (i, event) => chance(frames[i * width + LETTERS + event]);
-    return {
-      own: score('own', count, own, lead),
-      both: both && score('both', count, both, (i, event) => Math.max(lead(i, event), chance(frames[i * width + VOICE + LETTERS + event]))),
-    };
+    const voices = both && score('both', count, both, (i, event) => Math.max(lead(i, event), chance(frames[i * width + VOICE + LETTERS + event])));
+    return { own: score('own', count, own, lead), both: voices, clear: clear && { ...voices, letters: clear } };
   };
 }
 
@@ -138,10 +142,11 @@ export function judge(found, lines, begins = []) {
  * word of the brackets that end a line, if any. `frames` is the length of the song.
  */
 export function createVoices(lines, frames) {
-  const timed = lines[0].time !== null, plan = passes(lines), score = createScorer(plan.length > 1);
+  const timed = lines[0].time !== null, plan = passes(lines);
   // Lyrics without timestamps can take hundreds of megabytes. So while lines are placed early, the whole song's passes wait, and if that
   // would take too much itself, nothing is.
   const letters = lines.reduce((sum, { words }) => sum + words.flat().length, 0), places = !timed && frames * letters * plan.length <= LARGEST;
+  const score = createScorer(plan.length > 1, places);
   const voices = plan.map(({ aligned, used, scores }, i) => {
     // Without its brackets, no line has a copy in them.
     const own = aligned.map((line) => (!i && isClosed(lines[line]) ? { ...lines[line], words: leading(lines[line].words, lines[line]), copied: false } : lines[line]));
@@ -166,7 +171,7 @@ export function createVoices(lines, frames) {
         if (usual) usual.add(...piece);
         else late.push(piece);
         if (received < frames) firm?.add(...piece);
-        if (received < frames) early?.add(...piece);
+        if (received < frames) early?.add(name === 'both' ? scores.clear.letters : letters, quiet, squares, starts, ends);
       }
     },
 
