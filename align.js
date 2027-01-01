@@ -18,6 +18,9 @@ const VOCALISATION = /^(?:u*o+h*|a+w+|a+h+a*h*|ahha|(?:la|na)+|who+a+h*|wo+a+h*|
 function isVocalisation(word) {
   return VOCALISATION.test(Array.from(word, id => 'abcdefghijklmnopqrstuvwxyz'[id - 3] ?? '?').join(''));
 }
+// Lines of vocalisations in a row fit as well a syllable early or late, so there the longer breaths between them show where each
+// starts: a second without a letter before it is worth this much, and no more than LONG seconds are.
+const BREATHS = 12, LONG = 1;
 // Some lyrics write a line twice, the second time in brackets, though it is sung once. Skipping the copy costs this much for each
 // of its letters, so it is kept if it is heard.
 const COPY = 4.5;
@@ -150,7 +153,9 @@ export function createAligner(lines, frames, classes, prior = PRIOR) {
       skips.set(2 * tokens.length, 2 * (begin + span / 2));
   });
   const count = tokens.length, states = 2 * count + 1, timed = lines[0].time !== null;
-  const apart = lines.map(({ words }) => timed && words.every(isVocalisation) ? 0 : Math.fround(APART * FRAME));
+  const vocal = lines.map(({ words }) => timed && words.every(isVocalisation));
+  const follows = vocal.map((is, i) => is && i > 0 && vocal[i - 1]);
+  const apart = vocal.map((is) => (is ? 0 : Math.fround(APART * FRAME)));
   const nextLine = timed ? lines.map((_, i) => (i + 1 < lines.length ? lines[i + 1].time / FRAME : frames)) : null;
   const spillCost = Math.fround(SPILL * FRAME);
   if (!timed && frames * count > LARGEST) throw new Error('The song is too long for lyrics without timestamps');
@@ -164,7 +169,7 @@ export function createAligner(lines, frames, classes, prior = PRIOR) {
   // Only the states a finished path could be in are visited and stored.
   let steps = new Uint8Array(timed ? 65536 : frames * states), used = 0;
   const rowStart = [], rowLow = [], values = [], hushed = [], powers = [], closing = [], pieces = [];
-  let expired = 0, opened = 0, low = 0, time = 0, fits = true;
+  let expired = 0, opened = 0, low = 0, time = 0, fits = true, unheard = 0; // frames since a letter was the likeliest
   let clarity = 0; // how likely the letters last traced are against the likeliest in the same frames, as a mean log ratio
 
   const step = (state, at) => steps[rowStart[at] + state - rowLow[at]];
@@ -314,7 +319,8 @@ export function createAligner(lines, frames, classes, prior = PRIOR) {
         hushed.push(!!quiet[time - begin]);
         let loudest = FLOOR;
         for (const value of row) if (value > loudest) loudest = value;
-        const hush = quiet[time - begin] ? HUSH : 0;
+        const hush = quiet[time - begin] ? HUSH : 0, breath = BREATHS * Math.min(LONG, unheard * FRAME);
+        unheard = loudest > row[BLANK] && loudest > row[SPACE] ? 0 : unheard + 1;
         const silence = Math.max(FLOOR, row[BLANK]), between = Math.max(loudest, Math.fround(row[SPACE] + SPACE_BONUS));
 
         if (used + high - low + 1 > steps.length) {
@@ -336,7 +342,8 @@ export function createAligner(lines, frames, classes, prior = PRIOR) {
             let one = time === 0 && token === 0 ? 0 : score[state - 1];
             let two = token > 0 && tokens[token] !== tokens[token - 1] ? score[state - 2] : IMPOSSIBLE;
             if (timed && startsLine[token]) {
-              const cost = prior * Math.abs(time - lines[lineOf[token]].time / FRAME) * FRAME;
+              const line = lineOf[token];
+              const cost = prior * Math.abs(time - lines[line].time / FRAME) * FRAME - (follows[line] ? breath : 0);
               one = Math.fround(one - cost);
               two = Math.fround(two - cost);
             }
