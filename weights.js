@@ -3,8 +3,8 @@ import { unpackLevels } from './unpack.js';
 
 const CACHE = 'stemsplit-weights';
 // The hash changes with the file, so a saved copy is never used with a different one.
-export const VOCALSPLIT = './models/vocalsplit.weightpack?v=87cba5cd86f35316';
-export const WORDSYNC = './models/wordsync.weightpack?v=82731b95e5b09412';
+export const VOCALSPLIT = './models/vocalsplit.weightpack?v=f535ca74c759e088';
+export const WORDSYNC = './models/wordsync.weightpack?v=6d57d3dc9c014ecd';
 
 /** Returns { weights, tensors }: FP16 values as the shaders read them, and { name: [byte offset, count] }. */
 export async function loadWeights(file) {

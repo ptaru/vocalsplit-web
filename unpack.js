@@ -76,10 +76,12 @@ export class Levels {
   }
 
   /** One level: zero, sign, size class, then the bits below the leading one. */
-  level(value) {
+  level(value, sign, c) {
     const size = value < 0 ? -value : value, length = 32 - Math.clz32(size);
     if (!this.bit(0, size ? 1 : 0)) return 0;
-    const negative = this.coder.code(32768, value < 0 ? 1 : 0);
+    const sv = sign[c], sn = sv & 255;
+    const negative = this.coder.code(sv >>> 16, value < 0 ? 1 : 0);
+    sign[c] = (((sv & -65536) + Math.imul((negative ? 65520 : 16) - (sv >>> 16), RATE[sn])) & -65536) | (sn < 250 ? sn + 1 : 250);
     let bits = 1;
     while (bits < 15 && this.bit(bits, length > bits ? 1 : 0)) bits++;
     let result = 1;
@@ -103,6 +105,7 @@ export class Levels {
   table(levels, rows, columns, kind, rSteps = null, cSteps = null) {
     this.set = kind;
     const { at } = this, above = new Int32Array(columns), column = new Int32Array(columns);
+    const sign = new Int32Array(columns).fill((32768 << 16) | 64);
     const useRC = Boolean(rSteps && cSteps && rSteps.length === rows && cSteps.length === columns);
     const rowOrder = useRC ? orderBySteps(rSteps, rows) : null;
     const cQ = useRC ? Uint8Array.from(cSteps, (v) => Math.max(0, Math.min(15, (v + 16) >> 1))) : null;
@@ -126,7 +129,7 @@ export class Levels {
         const s3 = one + two + up;
         at[3] = (((bExp3 >> 2) << 4) + (s3 < 15 ? s3 : 15)) & 1023;
         at[4] = useRC ? rBase + cQ[c] : (bRow3 + kindOff) & 1023;
-        const value = this.level(levels[k]);
+        const value = this.level(levels[k], sign, c);
         levels[k] = value;
         const mag = value < 0 ? -value : value, size = mag < 4095 ? mag : 4095, scaled = size << 8;
         two = one; one = size; above[c] = size;
@@ -427,11 +430,12 @@ function getWasmModule() {
     get(pCols); i32c(1); emit(OP.i32_shl); set(rowStride);
     get(wBase); ld32(0); set(w00); get(wBase); ld32(4); set(w01); get(wBase); ld32(8); set(w02); get(wBase); ld32(12); set(w03); get(wBase); ld32(16); set(w04);
 
-    // Zero interleaved [above, column] buffer.
+    // Zero interleaved [above, column] and initialize per-column sign to (32768 << 16) | 64.
     i32c(0); set(colIdx);
     emit(OP.block, 0x40, OP.loop, 0x40);
       get(colIdx); get(pCols); emit(OP.i32_ge_s, OP.br_if, 1);
-      get(pCa); get(colIdx); i32c(3); emit(OP.i32_shl, OP.i32_add); i64c(0); st64(0);
+      get(pCa); get(colIdx); i32c(4); emit(OP.i32_shl, OP.i32_add); tee(caPtr); i64c(0); st64(0);
+      get(caPtr); i32c((32768 << 16) | 64); st32(8);
       get(colIdx); i32c(1); emit(OP.i32_add); set(colIdx);
       emit(OP.br, 0);
     emit(OP.end, OP.end);
@@ -503,12 +507,17 @@ function getWasmModule() {
         i32c(0); set(size);
         get(bit);
         emit(OP.if_, 0x40);
-          // Sign bit (p = 32768).
-          get(low); get(high); get(low); emit(OP.i32_sub); i32c(1); emit(OP.i32_shr_u, OP.i32_add); set(mid);
+          // Adaptive per-column sign bit.
+          get(caPtr); ld32(8); set(tmp);
+          get(low); get(high); get(low); emit(OP.i32_sub, OP.i64_extend_i32_u);
+          get(tmp); i32c(16); emit(OP.i32_shr_u, OP.i64_extend_i32_u, OP.i64_mul);
+          i64c(16); emit(OP.i64_shr_u, OP.i32_wrap_i64, OP.i32_add); set(mid);
           get(x); get(mid); emit(OP.i32_le_u); set(neg);
           get(mid); get(high); get(neg); emit(OP.select); set(high);
           get(low); get(mid); i32c(1); emit(OP.i32_add); get(neg); emit(OP.select); set(low);
           renorm(low, high, x, pos, pBytes, cond);
+          i32c(65520); i32c(16); get(neg); emit(OP.select); set(tgt);
+          pnStore(caPtr, 8, tmp, tgt, n);
 
           // Bin 1 (|level| > 1), paired in the same cache lines as bin 0.
           get(c0); ld32(offBin1); tee(v0); i32c(20); emit(OP.i32_shr_u); i32c(1); emit(OP.i32_shl); ld16s(OFF_STRETCH); set(s0);
@@ -554,7 +563,7 @@ function getWasmModule() {
         emit(OP.end);
         get(overall); get(scaled); get(overall); emit(OP.i32_sub); i32c(10); emit(OP.i32_shr_s, OP.i32_add); set(overall);
 
-        get(caPtr); i32c(8); emit(OP.i32_add); set(caPtr);
+        get(caPtr); i32c(16); emit(OP.i32_add); set(caPtr);
         get(kPtr); i32c(2); emit(OP.i32_add); set(kPtr);
         get(colIdx); i32c(1); emit(OP.i32_add); set(colIdx);
         emit(OP.br, 0);
@@ -682,7 +691,7 @@ function wasmDecoder(module, input, start, list) {
   const most = (key) => list.reduce((a, entry) => Math.max(a, entry[key]), 0), align = (n) => (n + 15) & ~15;
   const rows = most('rows'), columns = most('columns');
   const neighboursAt = OFF_HEAP;
-  const orderAt = align(neighboursAt + columns * 8);
+  const orderAt = align(neighboursAt + columns * 16);
   const rowStepsAt = align(orderAt + rows * 4);
   const columnStepsAt = align(rowStepsAt + rows * 4);
   const bytesAt = align(columnStepsAt + columns);
